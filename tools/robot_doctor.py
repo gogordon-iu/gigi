@@ -41,8 +41,6 @@ CHECKS: list[tuple[str, str]] = [
      "for f in /sys/class/power_supply/*/uevent; do echo \"== $f\"; cat \"$f\"; done 2>/dev/null | head -40"),
     ("USB devices (camera)",
      "lsusb 2>&1; ls -l /dev/video* 2>&1"),
-    ("GPIO lines used by the alert motor (gpiochip4 lines 10, 11, 16)",
-     "gpioinfo gpiochip4 2>&1 | grep -E 'line +(10|11|16):' || echo 'gpioinfo not available'"),
     ("Guide Mode installed? settings & last events",
      "cd /home/orangepi/Code/gigi && ls src/gigi/guide 2>&1 | head; grep -n 'type: str = ' src/gigi/guide/config.py 2>&1 | head -3; "
      "cat data/guide/config.json 2>/dev/null | head -60; "
