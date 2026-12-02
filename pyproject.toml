@@ -53,6 +53,28 @@ perception = [
 verification = [
     "pyzbar>=0.1.9",
 ]
+guider = [
+    "pyyaml>=6.0",
+]
+guider-robot = [
+    "gpiod>=2.1.0",
+    "motoron>=1.2.0",
+    "smbus2>=0.4.3",
+    "vosk>=0.3.45",
+    "sounddevice>=0.4.6",
+]
+guider-depth = [
+    "depthai>=2.24,<3",
+    "pyrealsense2>=2.54",
+]
+guider-train = [
+    "ultralytics>=8.3.0",
+    "fiftyone>=0.23",
+    "onnx>=1.15",
+]
+guider-ocr = [
+    "pytesseract>=0.3.10",
+]
 speaker_recognition = [
     "resemblyzer>=0.1.4",
 ]

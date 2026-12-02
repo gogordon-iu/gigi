@@ -1,0 +1,22 @@
+# Guider-We autostart. Install on the robot:
+#   sudo cp Setup/systemd/guider.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now guider
+# Logs: journalctl -u guider -f
+# Edit User / WorkingDirectory / the venv path below to match your robot.
+[Unit]
+Description=Guider-We camera guidance (Gigi)
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=orangepi
+WorkingDirectory=/home/orangepi/Guider-We
+Environment=GIGI_IS_ROBOT=true
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/orangepi/Guider-We/.venv/bin/python -m gigi.guider --config config/guider.json --port 8080
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

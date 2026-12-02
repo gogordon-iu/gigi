@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guider-We Dashboard</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='guider.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Guider-We <span class="sub">camera-guided Gigi</span></div>
+  <div id="statePill" class="pill state-IDLE" aria-live="polite">IDLE</div>
+  <div class="meta">
+    <span id="metaMode">mode: -</span>
+    <span id="metaCam">camera: -</span>
+    <span id="metaModel">model: -</span>
+    <span id="metaFps">- Hz</span>
+  </div>
+</header>
+
+<div id="emergencyBanner" class="banner hidden" role="alert">
+  <strong>EMERGENCY</strong> <span id="emergencyReason"></span>
+  <button class="btn small light" onclick="cmd('clear_emergency')">Acknowledge</button>
+</div>
+
+<main class="grid">
+  <!-- Camera ------------------------------------------------------------ -->
+  <section class="card camera">
+    <h2>Camera view</h2>
+    <img id="video" src="/video.mjpg" alt="Live annotated camera view">
+    <div class="sectors">
+      <div id="secL" class="sector">L -</div>
+      <div id="secC" class="sector">Ahead -</div>
+      <div id="secR" class="sector">R -</div>
+    </div>
+    <div class="reason" id="reason"></div>
+    <h3>Hazards</h3>
+    <ul id="hazards" class="list"></ul>
+    <h3>Detections <span id="latency" class="muted"></span></h3>
+    <ul id="detections" class="list small"></ul>
+  </section>
+
+  <!-- Controls ------------------------------------------------------------ -->
+  <section class="card controls">
+    <h2>Control</h2>
+    <div class="row big">
+      <button class="btn stop" onclick="cmd('stop')">STOP</button>
+      <button class="btn go" onclick="cmd('go')">GO</button>
+    </div>
+    <button class="btn emergency wide" onclick="cmd('emergency')">EMERGENCY STOP</button>
+
+    <h3>Destination</h3>
+    <form class="row" onsubmit="event.preventDefault(); cmd('goto', document.getElementById('dest').value)">
+      <input id="dest" placeholder="room 201, elevator, door, marker 1..." aria-label="Destination">
+      <button class="btn">Guide</button>
+    </form>
+    <div id="destButtons" class="row wrap"></div>
+    <div class="row">
+      <button class="btn" onclick="cmd('explore')">Explore</button>
+      <button class="btn" onclick="cmd('cancel')">Cancel route</button>
+    </div>
+    <div class="kv" id="routeInfo">No route</div>
+
+    <h3>Mode</h3>
+    <div class="row">
+      <button class="btn seg" id="modeWheel" onclick="cmd('mode','wheel')">Wheel</button>
+      <button class="btn seg" id="modeBag" onclick="cmd('mode','bag')">Bag</button>
+      <button class="btn seg" id="detQuiet" onclick="cmd('detail','quiet')">Quiet</button>
+      <button class="btn seg" id="detDetailed" onclick="cmd('detail','detailed')">Detailed</button>
+    </div>
+    <div class="row">
+      <button class="btn" onclick="cmd('describe')">What's ahead?</button>
+      <button class="btn" onclick="cmd('read')">Read the sign</button>
+    </div>
+
+    <h3>Wheels</h3>
+    <div class="wheels">
+      <div><span>L</span><div class="bar"><div id="wheelL" class="fill"></div></div></div>
+      <div><span>R</span><div class="bar"><div id="wheelR" class="fill"></div></div></div>
+    </div>
+    <div class="muted" id="driveInfo"></div>
+  </section>
+
+  <!-- Conversation ------------------------------------------------------- -->
+  <section class="card chat">
+    <h2>Conversation</h2>
+    <div id="chatLog" class="chatlog" aria-live="polite"></div>
+    <form class="row" onsubmit="event.preventDefault(); sendChat()">
+      <input id="chatInput" placeholder="Talk to Gigi: 'take me to the elevator', 'what's ahead?'" aria-label="Message">
+      <button class="btn" type="submit">Send</button>
+      <button class="btn mic" type="button" id="micBtn" onclick="toggleMic()" title="Speak">🎤</button>
+    </form>
+    <label class="check"><input type="checkbox" id="speakBrowser"> Speak Gigi's replies in this browser</label>
+    <div class="muted" id="ttsInfo"></div>
+  </section>
+
+  <!-- Haptics ------------------------------------------------------------ -->
+  <section class="card haptics">
+    <h2>Taps &amp; alert motor</h2>
+    <div class="hand">
+      <div id="actLeft" class="act">L</div>
+      <div id="actTop" class="act">Top</div>
+      <div id="actRight" class="act">R</div>
+      <div id="actAlert" class="act alert">ALERT<br>motor</div>
+    </div>
+    <div class="cues">
+      {% for c in cues %}
+      <button class="btn cue" onclick="haptic('{{ c.id }}')" title="{{ c.desc }}">{{ c.id.replace('_',' ') }}</button>
+      {% endfor %}
+    </div>
+    <button class="btn wide" onclick="cmd('training')">Tap training (describe + play every pattern)</button>
+    <ul id="cueHistory" class="list small"></ul>
+  </section>
+
+  <!-- Simulation / buttons ------------------------------------------------ -->
+  <section class="card sim">
+    <h2>Handle buttons &amp; simulation</h2>
+    <div class="row wrap">
+      <button class="btn" onclick="cmd('button','stop_button')">Press stop button</button>
+      <button class="btn" onclick="cmd('button','go_button')">Press go button</button>
+      <button class="btn" onclick="cmd('button','ask_button')">Press ask button</button>
+      <button class="btn" onclick="cmd('button','emergency_button')">Press SOS button</button>
+    </div>
+    <div id="simControls" class="hidden">
+      <h3>Synthetic camera</h3>
+      <label class="check"><input type="checkbox" id="simObstacle" onchange="sim()"> Moving obstacle</label>
+      <label class="check"><input type="checkbox" id="simDropoff" onchange="sim()"> Drop-off / curb ahead</label>
+    </div>
+  </section>
+
+  <!-- Study ---------------------------------------------------------------- -->
+  <section class="card study">
+    <h2>User study log</h2>
+    <form class="row" onsubmit="event.preventDefault(); startStudy()">
+      <input id="participant" placeholder="Participant (P01)" size="8">
+      <select id="condition">
+        <option value="cane_only">cane only</option>
+        <option value="wheel">cane + wheel</option>
+        <option value="bag">cane + bag</option>
+        <option value="free">free / demo</option>
+      </select>
+      <button class="btn">New session</button>
+    </form>
+    <div class="row wrap">
+      <button class="btn warn" onclick="mark('false_alarm')">False alarm</button>
+      <button class="btn warn" onclick="mark('near_miss')">Near miss</button>
+      <button class="btn warn" onclick="mark('collision')">Collision</button>
+    </div>
+    <table id="studyTable" class="kvtable"></table>
+  </section>
+</main>
+
+<script src="{{ url_for('static', filename='guider.js') }}"></script>
+</body>
+</html>

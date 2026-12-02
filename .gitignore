@@ -246,4 +246,10 @@ motorData_calibrated.json
 temp/
 backups/
 
-
+
+# Guider-We: trained weights, datasets and training runs (large; keep out of git)
+models/guider/*.pt
+models/guider/*.onnx
+models/guider/*.rknn
+datasets/
+runs/

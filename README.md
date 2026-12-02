@@ -14,6 +14,23 @@ Powered by an onboard **Orange Pi 5 Pro** (Rockchip RK3588S SoC with 8-core CPU 
 
 ---
 
+## Guider-We: camera-guided Gigi for blind and visually impaired travellers
+
+This fork adds **Guider-We** (`src/gigi/guider/`). Gigi uses its camera (OAK-D Pro W, RealSense
+D435i, or the stock webcam) and a YOLO11 detector trained on indoor and outdoor scenes (stop signs,
+traffic lights, vehicles, doors, stairs, curbs, crosswalks…) to lead the traveller. It talks to them
+through **hand taps**, uses a **separate alert motor** for emergency, alert and decision phases, gives
+an **"arrived" pat** at the destination, holds a spoken **conversation**, and serves a **web
+dashboard** for testing and user studies.
+
+```bash
+gigi guide --camera synthetic --sim     # try it with no hardware, then open http://localhost:8080
+```
+
+Full setup, wiring, model training and study guide: **[docs/GUIDER.md](docs/GUIDER.md)**.
+
+---
+
 ## Table of Contents
 
 1. [System Architecture Overview](#system-architecture-overview)

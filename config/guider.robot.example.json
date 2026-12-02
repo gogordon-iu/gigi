@@ -1,0 +1,62 @@
+{
+  "_comment": "Copy to config/guider.json on the robot and edit the pin numbers to match your wiring (see docs/GUIDER.md).",
+  "mode": "wheel",
+  "detail": "detailed",
+  "loop_hz": 10,
+  "camera": {
+    "source": "auto",
+    "width": 640, "height": 480, "fps": 15,
+    "hfov_deg": 120.0,
+    "tilt_deg": 15.0,
+    "mount_height_m": 0.75
+  },
+  "vision": {
+    "model_path": "models/guider/best.onnx",
+    "min_confidence": 0.35,
+    "confident_threshold": 0.6,
+    "enable_ocr": true,
+    "aruco_marker_size_m": 0.15
+  },
+  "safety": {
+    "emergency_distance_m": 0.5,
+    "stop_distance_m": 1.2,
+    "caution_distance_m": 2.5,
+    "corridor_width_m": 0.9,
+    "confirm_frames": 3,
+    "clear_frames": 5
+  },
+  "haptics": {
+    "driver": "gpiod",
+    "gpio_chip": "/dev/gpiochip4",
+    "left_tapper": 10,
+    "right_tapper": 11,
+    "top_tapper": -1,
+    "alert_motor": 16,
+    "tap_ms": 45,
+    "alert_intensity": 1.0
+  },
+  "drive": {
+    "driver": "motoron",
+    "i2c_bus": 1,
+    "motoron_address": 16,
+    "max_speed": 0.5
+  },
+  "inputs": {
+    "driver": "gpiod",
+    "gpio_chip": "/dev/gpiochip4",
+    "stop_button": 12,
+    "go_button": 13,
+    "ask_button": 14,
+    "emergency_button": -1,
+    "dock_sense": -1,
+    "active_low": true
+  },
+  "voice": { "tts": "espeak", "stt": "vosk", "llm": "none", "rate_wpm": 175 },
+  "destinations": {
+    "end of hallway": { "marker": 1 },
+    "classroom": { "marker": 2 },
+    "study course": { "route": [ { "marker": 1 }, { "marker": 2 }, { "marker": 3 } ] },
+    "room 201": { "text": "201" },
+    "elevator": { "object": "elevator", "arrive_m": 1.5 }
+  }
+}

@@ -7,6 +7,7 @@ Commands:
     gigi calibrate    Run the interactive motor calibration wizard.
     gigi web          Start the web-based Activity Planner.
     gigi demo         Run a demonstration of robot capabilities.
+    gigi guide        Run Guider-We (camera guidance, taps, dashboard on :8080).
 
 Usage examples:
     Start the robot service:
@@ -187,6 +188,13 @@ def cmd_run(args):
     runpy.run_path(info["path"], run_name="__main__")
 
 
+def cmd_guide(args):
+    """Run Guider-We: camera guidance, hand taps, alert motor and dashboard."""
+    from gigi.guider.app_main import run
+
+    run(args)
+
+
 def main():
     """Parse command-line arguments and dispatch the selected command.
 
@@ -236,6 +244,15 @@ def main():
     # demo
     parser_demo = subparsers.add_parser("demo", help="Run demonstration")
     parser_demo.set_defaults(func=cmd_demo)
+
+    # guide (Guider-We)
+    parser_guide = subparsers.add_parser(
+        "guide", help="Run Guider-We camera guidance with taps and web dashboard"
+    )
+    from gigi.guider.app_main import add_arguments as _guide_args
+
+    _guide_args(parser_guide)
+    parser_guide.set_defaults(func=cmd_guide)
 
     # run
     parser_run = subparsers.add_parser(

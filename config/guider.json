@@ -1,0 +1,18 @@
+{
+  "mode": "wheel",
+  "detail": "detailed",
+  "camera": { "source": "auto", "hfov_deg": 70.0, "tilt_deg": 15.0, "mount_height_m": 0.75 },
+  "vision": { "model_path": "", "min_confidence": 0.35, "confident_threshold": 0.6 },
+  "haptics": { "driver": "sim" },
+  "drive": { "driver": "sim" },
+  "inputs": { "driver": "sim" },
+  "voice": { "tts": "auto", "stt": "none", "llm": "none" },
+  "destinations": {
+    "end of hallway": { "marker": 1 },
+    "classroom": { "marker": 2 },
+    "study course": { "route": [ { "marker": 1 }, { "marker": 2 }, { "marker": 3 } ] },
+    "room 201": { "text": "201" },
+    "elevator": { "object": "elevator", "arrive_m": 1.5 },
+    "exit": { "object": "exit_sign", "arrive_m": 2.0 }
+  }
+}
