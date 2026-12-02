@@ -82,41 +82,50 @@ pip install onnxruntime
 sudo systemctl restart gigi-bluetooth.service
 ```
 
-### 2. Install a vision model
+### 2. The vision model (included)
 
-Quickest (stock COCO YOLO11n – includes stop sign, traffic light, cars, people, chairs…):
-
-```bash
-cd ~/Code/gigi && PYTHONPATH=src python -c "from gigi.activities.story_game.story_game import download_model_if_needed as d; print(d())"
-```
-
-Best (indoor + outdoor guide classes) – on a PC with a GPU:
+`Resources/guide_vision.onnx` + `guide_vision.labels.json` are in this repo.
+Install them on the robot with **🧭 Guide Mode → 🧠 INSTALL VISION MODEL** in
+the website (over Bluetooth, ~10 MB, a few minutes), or copy them:
 
 ```bash
-pip install ultralytics
+scp Resources/guide_vision.onnx Resources/guide_vision.labels.json orangepi@<robot-ip>:~/Code/gigi/Resources/
+```
+
+**How it was trained:** YOLO11n (COCO-pretrained) fine-tuned on 7,730 images
+from Google Open Images V6 (CC BY 4.0; 6,803 train / 927 validation), 32
+indoor + outdoor classes, 416 px, 13 epochs on CPU (no GPU was available; the
+planned 25-epoch run hit the 2-hour job limit). Dataset builder:
+`tools/prepare_openimages_guide.py`.
+
+**Validation accuracy (mAP50, 927 held-out images): 0.60 overall.**
+
+| Quality | Classes (mAP50) |
+|---|---|
+| Strong | stop sign 0.98, fire hydrant 0.98, dog 0.89, bus 0.84, trash can 0.84, bed 0.82, parking meter 0.80, wheelchair 0.78, truck 0.75, cup 0.72, refrigerator 0.71 |
+| Medium | motorcycle 0.69, tv 0.68, toilet 0.65, couch 0.62, laptop 0.61, backpack 0.61, stairs 0.54, bench 0.54, bicycle 0.53, sink 0.52, potted plant 0.52, car 0.51 |
+| Weak | traffic sign 0.49, table 0.45, person 0.43, book 0.40, traffic light 0.40, bottle 0.35, chair 0.27, **door 0.20**, street light 0.13 |
+
+Not covered at all (no open data reachable): crosswalk, curb, elevator, exit
+sign, traffic cone, wet-floor sign. Use printed ArUco markers for exact places.
+
+**To improve it** (especially door / chair / person / traffic light), continue
+training on a PC with a GPU from the included weights:
+
+```bash
+python tools/prepare_openimages_guide.py --out datasets/guide_oi --per-class 1500 --rare-from-train 1500
 ```
 
 ```bash
-python tools/train_guide_vision.py openvocab
-```
-
-(no training: YOLO-World with Gigi's class list), or fine-tune YOLO11 on
-indoor + outdoor datasets:
-
-```bash
-python tools/train_guide_vision.py merge --dataset ~/data/indoor_objects/data.yaml --dataset ~/data/crosswalk/data.yaml --out datasets/guide_merged
+yolo detect train data=datasets/guide_oi/data.yaml model=Resources/guide_vision.pt epochs=60 imgsz=416
 ```
 
 ```bash
-python tools/train_guide_vision.py train --data datasets/guide_merged/data.yaml --model yolo11n.pt --epochs 100
+python tools/train_guide_vision.py export --weights runs/detect/train/weights/best.pt
 ```
 
-Add `--rknn` (on x86 Linux with `rknn-toolkit2`) to also build `guide_vision.rknn`
-for the NPU. Then copy the outputs to the robot:
-
-```bash
-scp Resources/guide_vision.* orangepi@<robot-ip>:~/Code/gigi/Resources/
-```
+Add your own labelled photos of your building (e.g. its doors) with
+`tools/train_guide_vision.py merge` for the biggest gain.
 
 Check what the robot will load:
 
