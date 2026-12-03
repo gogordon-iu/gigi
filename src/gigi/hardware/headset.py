@@ -117,6 +117,54 @@ def bluealsa_running() -> bool:
     return code == 0 and out.strip() == "active"
 
 
+BLUEALSA_ARGS = "-p a2dp-source -p hfp-ag -p hsp-ag"
+SYSTEMD_ROOT = Path(os.environ.get("GIGI_SYSTEMD_ROOT", "/"))
+
+
+def bluealsa_unit_text(binary: str) -> str:
+    return (
+        "[Unit]\nDescription=BlueALSA Bluetooth audio (Guider-We headset)\n"
+        "Requires=bluetooth.service\nAfter=bluetooth.service\n\n"
+        f"[Service]\nType=simple\nExecStart={binary} {BLUEALSA_ARGS}\nRestart=on-failure\nRestartSec=3\n\n"
+        "[Install]\nWantedBy=bluetooth.target\n"
+    )
+
+
+def ensure_service() -> dict[str, Any]:
+    """Make sure BlueALSA runs with the headset profiles (needs root).
+
+    Older Ubuntu releases ship BlueALSA without a systemd unit ("Unit
+    bluealsa.service not found"); then a unit is created. Otherwise a drop-in
+    sets the profiles. The robot daemon runs as root, so this works from the
+    headset commands too.
+    """
+    binary = shutil.which("bluealsa")
+    if not binary:
+        return {"ok": False, "message": "BlueALSA is not installed."}
+    packaged = any((SYSTEMD_ROOT / p).exists() for p in ("lib/systemd/system/bluealsa.service",
+                                                       "usr/lib/systemd/system/bluealsa.service"))
+    etc = SYSTEMD_ROOT / "etc/systemd/system"
+    try:
+        if packaged:
+            (etc / "bluealsa.service.d").mkdir(parents=True, exist_ok=True)
+            (etc / "bluealsa.service.d" / "guider-headset.conf").write_text(
+                f"[Service]\nExecStart=\nExecStart={binary} {BLUEALSA_ARGS}\n", encoding="utf-8")
+        else:
+            shutil.rmtree(etc / "bluealsa.service.d", ignore_errors=True)
+            etc.mkdir(parents=True, exist_ok=True)
+            (etc / "bluealsa.service").write_text(bluealsa_unit_text(binary), encoding="utf-8")
+    except OSError as exc:
+        return {"ok": False, "message": f"Could not write the BlueALSA service: {exc}"}
+    _run(["systemctl", "daemon-reload"], timeout=20)
+    _run(["systemctl", "enable", "bluealsa"], timeout=20)
+    _run(["systemctl", "restart", "bluealsa"], timeout=20)
+    time.sleep(1.5)
+    if bluealsa_running():
+        return {"ok": True, "message": "BlueALSA is running."}
+    _, log = _run(["journalctl", "-u", "bluealsa", "-n", "15", "--no-pager"], timeout=10)
+    return {"ok": False, "message": "BlueALSA did not start. " + log.strip()[-400:]}
+
+
 # --------------------------------------------------------------------------
 # Parsing bluetoothctl output (pure, unit-tested)
 # --------------------------------------------------------------------------
@@ -230,7 +278,10 @@ def connect(mac: str, mode: str = "talk", mirror: bool = True) -> dict[str, Any]
         mode = "talk"
     if not bluealsa_installed():
         return {"ok": False, "message": "AirPods support (BlueALSA) is not installed yet. Use 'Install AirPods support' first."}
-    _run(["systemctl", "start", "bluealsa"], timeout=15)
+    if not bluealsa_running():
+        started = ensure_service()
+        if not started["ok"]:
+            return {"ok": False, "message": started["message"]}
     code, info_text = btctl("info", mac, timeout=8)
     info = parse_info(info_text) if code == 0 else {}
     log: list[str] = []

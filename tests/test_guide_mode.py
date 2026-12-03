@@ -476,6 +476,33 @@ class TestHeadsetCameraRoute(unittest.TestCase):
         finally:
             del os.environ["GIGI_HEADSET_DIR"]
 
+    def test_ensure_service_creates_unit_when_package_has_none(self):
+        import gigi.hardware.headset as hs
+
+        root = Path(tempfile.mkdtemp())
+        (root / "etc/systemd/system/bluealsa.service.d").mkdir(parents=True)   # leftover from a failed try
+        saved = (hs.SYSTEMD_ROOT, hs.shutil.which, hs._run, hs.bluealsa_running)
+        ran = []
+        hs.SYSTEMD_ROOT = root
+        hs.shutil.which = lambda name: "/usr/bin/bluealsa" if name == "bluealsa" else None
+        hs._run = lambda args, timeout=30.0: ran.append(args) or (0, "")
+        hs.bluealsa_running = lambda: True
+        try:
+            self.assertTrue(hs.ensure_service()["ok"])
+            unit = (root / "etc/systemd/system/bluealsa.service").read_text()
+            self.assertIn("ExecStart=/usr/bin/bluealsa -p a2dp-source -p hfp-ag -p hsp-ag", unit)
+            self.assertIn("WantedBy=bluetooth.target", unit)
+            self.assertFalse((root / "etc/systemd/system/bluealsa.service.d").exists())
+            self.assertIn(["systemctl", "restart", "bluealsa"], ran)
+            # Packaged unit present -> only a drop-in.
+            (root / "usr/lib/systemd/system").mkdir(parents=True)
+            (root / "usr/lib/systemd/system/bluealsa.service").write_text("[Unit]\n")
+            (root / "etc/systemd/system/bluealsa.service").unlink()
+            self.assertTrue(hs.ensure_service()["ok"])
+            self.assertIn("hfp-ag", (root / "etc/systemd/system/bluealsa.service.d/guider-headset.conf").read_text())
+        finally:
+            hs.SYSTEMD_ROOT, hs.shutil.which, hs._run, hs.bluealsa_running = saved
+
     def test_speech_hook_mirrors_and_mutes(self):
         import ast
         import types
