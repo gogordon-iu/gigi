@@ -493,7 +493,13 @@ class TestHeadsetCameraRoute(unittest.TestCase):
             self.assertIn("ExecStart=/usr/bin/bluealsa -p a2dp-source -p hfp-ag -p hsp-ag", unit)
             self.assertIn("WantedBy=bluetooth.target", unit)
             self.assertFalse((root / "etc/systemd/system/bluealsa.service.d").exists())
-            self.assertIn(["systemctl", "restart", "bluealsa"], ran)
+            self.assertIn(["systemctl", "start", "bluealsa"], ran)
+            # D-Bus name conflict fix: stop every copy, reload (not restart) D-Bus.
+            self.assertIn(["pkill", "-x", "bluealsa"], ran)
+            self.assertIn(["systemctl", "reload", "dbus"], ran)
+            self.assertNotIn(["systemctl", "restart", "dbus"], ran)
+            policy = (root / "etc/dbus-1/system.d/guider-bluealsa.conf").read_text()
+            self.assertIn('<allow own_prefix="org.bluealsa"/>', policy)
             # Packaged unit present -> only a drop-in.
             (root / "usr/lib/systemd/system").mkdir(parents=True)
             (root / "usr/lib/systemd/system/bluealsa.service").write_text("[Unit]\n")
