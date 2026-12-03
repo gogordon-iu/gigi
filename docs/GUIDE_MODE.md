@@ -11,7 +11,9 @@ robot and the person. **No extra motors** are used.
 | **Alerts** | Stop sign, traffic light, bicycle, dog, obstacle → quick **right-hand taps** + a spoken warning. |
 | **Emergencies** | Vehicle or stairs right in the path, or the person says *"help"* → right-hand taps (start immediately, even while talking) + **"Stop! Stop! Stop!"** through the speaker. |
 | **Decision phase** | At a stop sign, traffic light or stairs the robot asks *"Do you want to wait here, or continue carefully?"*. The person answers by voice (or the operator taps YES/NO in the app). |
-| **Indoor + outdoor vision** | `Resources/guide_vision.onnx`, a YOLO11n trained on Google Open Images for 32 indoor + outdoor classes (door, stairs, stop sign, traffic light & sign, vehicles, people, furniture …). Falls back to COCO `yolo11n.onnx`. |
+| **Vision** | The **original gigi model** first (`yolo11n.onnx`, COCO: stop sign, traffic light, vehicles, people, chairs …). The new indoor + outdoor model (`guide_vision.onnx`: door, stairs, street light …) is loaded **only** when the original is missing or cannot see the requested destination. One model at a time. |
+| **Speech-to-text** | The **original gigi models**: SenseVoice on the NPU if `sense-voice-encoder.rknn` is on the robot, otherwise the Vosk small English model from the repo, limited to a guide-mode vocabulary. Never the heavy CPU Whisper. |
+| **Low power** | Detection 3×/s while guiding, 1×/s otherwise, on 2 CPU threads, skipped when the camera view has not changed. |
 | **Exact locations** | Printable ArUco markers mapped to place names (`kitchen` = marker 1, `classroom` = marker 2). |
 | **Conversation** | *"take me to the door"*, *"door"*, *"where is the exit"*, *"what do you see"*, *"stop"*, *"continue"*, *"help"*, *"goodbye"*. Optional LLM small talk. |
 | **Arms** | Right arm = pat / tap feedback. Left arm = the hello wave at start-up. |
@@ -82,9 +84,36 @@ pip install onnxruntime
 sudo systemctl restart gigi-bluetooth.service
 ```
 
-### 2. The vision model (included)
+### 2. Models: original first, new only when needed
 
-`Resources/guide_vision.onnx` + `guide_vision.labels.json` are in this repo.
+**Vision.** Guide mode looks in `~/Code/gigi/Resources/` for:
+
+1. **Original:** `yolo11n.onnx` – the model the original gigi repo already uses
+   (Story Quest downloads it on first use). Used whenever it is there.
+2. **New:** `guide_vision.onnx` – used only if the original file is missing,
+   or for a destination the original cannot see (door, stairs, street light,
+   trash can, wheelchair, traffic sign, parking meter). After arriving, guide
+   mode goes back to the original model. Only one model is loaded at a time.
+
+If the robot has internet once, fetch the original model with:
+
+```bash
+cd ~/Code/gigi && PYTHONPATH=src python3 -c "from gigi.activities.story_game.story_game import download_model_if_needed as d; print(d())"
+```
+
+**Speech-to-text** (original models, lowest power first):
+
+| Choice | Model | When |
+|---|---|---|
+| `npu` | SenseVoice encoder on the NPU (`Resources/sense-voice-encoder.rknn`) | the file and `rknnlite` are on the robot |
+| `vosk` | Vosk small English (`Resources/vosk-model-small-en-us-0.15`, in the repo) | otherwise (needs `pip install vosk`) |
+| `off` | – (type in the app) | neither is available, or no microphone |
+
+The CPU faster-whisper fallback of the original code is not used in guide
+mode (heavy, and it downloads its model). Set `"stt": "whisper"` in the guide
+config only if you really want it. `hearing.py` itself is unchanged.
+
+**The new model.** `Resources/guide_vision.onnx` + `guide_vision.labels.json` are in this repo.
 Install them on the robot with **🧭 Guide Mode → 🧠 INSTALL VISION MODEL** in
 the website (over Bluetooth, ~10 MB, a few minutes), or copy them:
 
@@ -263,12 +292,30 @@ between runs instead, start the robot service with
 In guide mode the robot introduces itself as **Guider-We** (`ROBOT_NAME` in
 `src/gigi/guide/dialogue.py`), and the website header reads **Guider-We**.
 
+## Low power (battery)
+
+| Setting | Default | Effect |
+|---|---|---|
+| `fps` | 3 | detections per second while guiding (was 5) |
+| `idle_fps` | 1 | detections per second while talking, paused or deciding |
+| `model_threads` | 2 | CPU threads for the detector (was all cores) |
+| `skip_static_frames` | on | no detection when the camera view has not changed (re-checks every 3 s) |
+| face analysis | off | the robot's face recognition / emotion workers stay off in guide mode |
+
+Measured on a 4-core x86 test machine with 2 threads: the original
+`yolo11n.onnx` costs about 100 ms of CPU per frame, the new model about 46 ms.
+At the new rates this is roughly 60 % less detection CPU while guiding and
+80–90 % less while talking than before, plus the skipped unchanged frames.
+Lower `fps` further if the robot still browns out; a weak battery remains the
+most likely cause of sudden power-offs.
+
 ## Tuning
 
 `data/guide/config.json` (or the app's settings card): `arrival_area`
 (bigger = must get closer before the pat), `center_tolerance`,
 `speak_interval`, `hazard_cooldown`, `camera_facing`, `pat_motor`
-(right-arm joint), `places`, `use_llm`.
+(right-arm joint), `places`, `use_llm`, `fps`, `idle_fps`, `model_threads`,
+`skip_static_frames`, `stt`.
 
 > ⚠️ Guide mode is an assistive **prototype**. Always test with a sighted
 > helper nearby; it does not replace a cane, a guide dog or traffic judgement.
