@@ -88,6 +88,7 @@ from gigi.core.conversation import Conversation
 from gigi.core.logger import InteractionLogger
 from gigi.hardware.calibration import load_lookat_calibration
 
+import math
 import threading
 import numpy as np
 from scipy.interpolate import Rbf
@@ -478,6 +479,14 @@ class Character:
             self.face.display_image_file(filename=None)
             face_parts = []
             if face_data:
+                if 'emotion' in face_data and hasattr(self.face, 'set_emotion'):
+                    self.face.set_emotion(
+                        face_data['emotion'],
+                        intensity=float(face_data.get('intensity', 1.0)),
+                        animate=False,
+                    )
+                elif 'emotions' in face_data and hasattr(self.face, 'blend_emotions'):
+                    self.face.blend_emotions(face_data['emotions'], animate=False)
                 if 'parts' in face_data:
                     face_parts.append([0.5, face_data['parts']])
                 elif 'sequence' in face_data:
@@ -614,7 +623,18 @@ class Character:
                 getattr(self.face, 'show_camera_feed', False)
                 and getattr(self, 'show_camera_feed', True)
             )
-            if show_feed or (
+            now_m = time.monotonic()
+            is_proc_idle = (
+                getattr(self.face, 'render_mode', 'sprite') == 'procedural'
+                and getattr(self.face, 'show_face', True)
+                and not getattr(self.face, 'rendering_sequence', False)
+                and (now_m - getattr(self.face, '_last_anim_time', 0.0)) >= 0.033
+            )
+            if is_proc_idle and hasattr(self.face, 'render_current_frame'):
+                frame = self.face.render_current_frame()
+                self.face.display_face(frame)
+                self.face.last_rendered_counter = self.face.face_update_counter
+            elif show_feed or (
                 getattr(self.face, 'face_update_counter', 0)
                 > getattr(self.face, 'last_rendered_counter', 0)
             ):

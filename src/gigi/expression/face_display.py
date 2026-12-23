@@ -55,6 +55,15 @@ import os
 from PIL import Image
 import math
 from gigi.expression.face_definitions import *
+from gigi.expression.face_rig import (
+    EMOTION_ALIASES,
+    EMOTION_NAMES,
+    EMOTION_PRESETS,
+    VISEME_NAMES,
+    FaceAnimator,
+    resolve_emotion,
+)
+from gigi.expression.face_renderer import ProceduralFaceRenderer
 from gigi.core.config import IS_ROBOT, ASSETS_DIR
 import typing as t
 
@@ -131,6 +140,8 @@ class Face:
         character: str = "fuzzy",
         full_screen: bool = True,
         activity: str | None = None,
+        render_mode: str = "procedural",
+        headless: bool = False,
     ) -> None:
         """Initialize assets, graphics resources, and the idle display.
 
@@ -138,6 +149,10 @@ class Face:
             character: Configured character name.
             full_screen: Select fullscreen or a half-sized window.
             activity: Optional initial activity asset directory.
+            render_mode: ``"procedural"`` (smooth real-time 2D vector face,
+                default) or ``"sprite"`` (legacy sliced-PNG fallback).
+            headless: When True, skip creating any GUI window (for testing and
+                offline rendering).
 
         Returns:
             None.
@@ -150,6 +165,10 @@ class Face:
         print("Initiliazing face ...")
         self.IMAGE_OPTION = IMAGE_OPTION
         self.character = characters[character]
+        self.render_mode = (
+            render_mode if render_mode in ("procedural", "sprite") else "procedural"
+        )
+        self.headless = bool(headless)
         self.show_face = True
         self.face_running = True
         self.lock = threading.Lock()
@@ -162,7 +181,11 @@ class Face:
         self.set_activity(activity_name=activity)
 
         # Graphics initialization must occur in the application's display thread.
-        if IMAGE_OPTION == "pygame":
+        if self.headless:
+            self.win_name = "face_window"
+            self.screen_size = (800, 480)
+            self.screen = None
+        elif IMAGE_OPTION == "pygame":
             pygame.init()
             self.infoObject = pygame.display.Info()
             if full_screen:
@@ -242,7 +265,29 @@ class Face:
                     self.win_name, self.screen_size[0], self.screen_size[1]
                 )
 
-        self.initialize_character(save=True)
+        # Initialize procedural face rig & renderer (zero disk slicing I/O!).
+        self._last_anim_time = time.monotonic()
+        self.animator: FaceAnimator | None = None
+        self.renderer: ProceduralFaceRenderer | None = None
+        if self.render_mode == "procedural":
+            self.characterfolder_path = (
+                image_folder_path + self.character["name"] + "/"
+            )
+            rw, rh = self.screen_size
+            if rw > 960:
+                rh = max(240, int(round(rh * 960.0 / rw)))
+                rw = 960
+            self.animator = FaceAnimator(
+                initial_emotion="neutral",
+                autonomous_idle=True,
+            )
+            self.renderer = ProceduralFaceRenderer(
+                width=max(320, int(rw)),
+                height=max(200, int(rh)),
+                theme=self.character.get("name", "gigi"),
+            )
+        else:
+            self.initialize_character(save=True)
 
         # Reading UI state is separate from the base expression image.
         self.reading_fluency_active = False
@@ -443,6 +488,8 @@ class Face:
         """
         self.show_face = False
         self.face_running = False
+        if getattr(self, "headless", False):
+            return
         if IMAGE_OPTION == "pygame":
             try:
                 pygame.quit()
@@ -457,36 +504,262 @@ class Face:
                     f"[Face] Warning: Error during cv2 destroyAllWindows: {e}"
                 )
 
+    # --- Programmatic emotion, gaze, viseme & procedural rendering API ---
+
+    @staticmethod
+    def _gaze_vector_for_sequence(seq_name: str) -> tuple[float, float] | None:
+        return {
+            "look_left": (-0.72, 0.0),
+            "look_right": (0.72, 0.0),
+            "look_up": (0.0, -0.68),
+            "look_down": (0.0, 0.68),
+        }.get(seq_name)
+
+    @staticmethod
+    def _is_known_emotion_name(name: str) -> bool:
+        key = str(name).strip().lower()
+        return key in EMOTION_PRESETS or key in EMOTION_ALIASES
+
+    def _ensure_procedural(self) -> tuple[FaceAnimator, ProceduralFaceRenderer]:
+        if self.animator is None:
+            self.animator = FaceAnimator(initial_emotion="neutral", autonomous_idle=True)
+        if self.renderer is None:
+            rw, rh = self.screen_size
+            if rw > 960:
+                rh = max(240, int(round(rh * 960.0 / rw)))
+                rw = 960
+            self.renderer = ProceduralFaceRenderer(
+                width=max(320, int(rw)),
+                height=max(200, int(rh)),
+                theme=self.character.get("name", "gigi"),
+            )
+        return self.animator, self.renderer
+
+    def _wrap_rendered_frame(self, bgr: t.Any) -> t.Any:
+        if self.IMAGE_OPTION == "pygame" and not self.headless:
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            h, w = rgb.shape[:2]
+            return pygame.image.frombuffer(rgb.tobytes(), (w, h), "RGB").convert()
+        return bgr
+
+    def render_current_frame(self, dt: float | None = None) -> t.Any:
+        """Advance the procedural animator and render one fresh BGR frame."""
+        animator, renderer = self._ensure_procedural()
+        now = time.monotonic()
+        if dt is None:
+            dt = max(0.0, min(0.1, now - getattr(self, "_last_anim_time", now)))
+        self._last_anim_time = now
+        params = animator.step(dt)
+        bgr = renderer.render(params, t=now)
+        return self._wrap_rendered_frame(bgr)
+
+    def _animate_transition(self, duration_s: float) -> None:
+        """Drive smooth 30 FPS spring transition frames for ``duration_s``."""
+        if not getattr(self, "show_face", True) or not getattr(self, "face_running", True):
+            return
+        frame_dt = 1.0 / 30.0
+        end_t = time.monotonic() + max(0.05, float(duration_s))
+        is_main = threading.current_thread() is threading.main_thread()
+        while time.monotonic() < end_t and getattr(self, "show_face", True):
+            t0 = time.monotonic()
+            frame = self.render_current_frame(dt=frame_dt)
+            self.display_face(frame)
+            rem = frame_dt - (time.monotonic() - t0)
+            if rem > 0:
+                if (
+                    IMAGE_OPTION == "cv"
+                    and not self.headless
+                    and is_main
+                ):
+                    with self.lock:
+                        cv2.waitKey(max(1, int(rem * 1000)))
+                else:
+                    time.sleep(rem)
+
+    def list_emotions(self) -> list[str]:
+        """Return all canonical emotion preset names."""
+        return list(EMOTION_NAMES)
+
+    def list_visemes(self) -> list[str]:
+        """Return all canonical phonetic viseme names."""
+        return list(VISEME_NAMES)
+
+    def get_face_state(self) -> dict[str, t.Any]:
+        """Return the animator's current emotion, viseme, and gaze summary."""
+        if self.animator is not None:
+            return self.animator.get_state_summary()
+        return {"emotion": "neutral", "viseme": "SIL", "render_mode": self.render_mode}
+
+    def set_emotion(
+        self,
+        emotion: str,
+        intensity: float = 1.0,
+        duration: float | None = None,
+        transition_s: float = 0.25,
+        animate: bool = False,
+        revert_to: str = "neutral",
+    ) -> str:
+        """Programmatically set Gigi's emotional expression."""
+        animator, renderer = self._ensure_procedural()
+        resolved = animator.set_emotion(
+            emotion=emotion,
+            intensity=intensity,
+            duration=duration,
+            transition_s=transition_s,
+            revert_to=revert_to,
+        )
+        if animate:
+            self._animate_transition(max(0.30, float(transition_s) * 1.6))
+        else:
+            params = animator.get_rendered_params()
+            # Keep immediate render responsive while allowing springs to catch up
+            # when an animation loop is running.
+            if self.headless:
+                params = animator.snap_to_target()
+            self.display_face(self._wrap_rendered_frame(renderer.render(params, t=time.monotonic())))
+        return resolved
+
+    def blend_emotions(
+        self,
+        weights: t.Mapping[str, float],
+        transition_s: float = 0.25,
+        duration: float | None = None,
+        animate: bool = False,
+        revert_to: str = "neutral",
+    ) -> dict[str, float]:
+        """Blend multiple named emotions proportionally (e.g. ``{"shy": 0.6, "happy": 0.4}``)."""
+        animator, renderer = self._ensure_procedural()
+        clean = animator.blend_emotions(
+            weights=weights,
+            transition_s=transition_s,
+            duration=duration,
+            revert_to=revert_to,
+        )
+        if animate:
+            self._animate_transition(max(0.30, float(transition_s) * 1.6))
+        else:
+            params = animator.snap_to_target() if self.headless else animator.get_rendered_params()
+            self.display_face(self._wrap_rendered_frame(renderer.render(params, t=time.monotonic())))
+        return clean
+
+    def set_valence_arousal(
+        self,
+        valence: float,
+        arousal: float,
+        transition_s: float = 0.25,
+        animate: bool = False,
+    ) -> dict[str, float]:
+        """Set emotion continuously from Russell circumplex coordinates (``-1..1``)."""
+        animator, renderer = self._ensure_procedural()
+        clean = animator.set_valence_arousal(valence, arousal, transition_s=transition_s)
+        if animate:
+            self._animate_transition(max(0.30, float(transition_s) * 1.6))
+        else:
+            params = animator.snap_to_target() if self.headless else animator.get_rendered_params()
+            self.display_face(self._wrap_rendered_frame(renderer.render(params, t=time.monotonic())))
+        return clean
+
+    def set_gaze(self, x: float, y: float, smooth: bool = True) -> None:
+        """Set normalized eye gaze direction (``x, y`` in ``-1..1``)."""
+        animator, _ = self._ensure_procedural()
+        animator.set_gaze(x, y, smooth=smooth)
+
+    def clear_gaze(self) -> None:
+        """Return eye gaze to the active emotion's natural resting gaze."""
+        if self.animator is not None:
+            self.animator.clear_gaze()
+
+    def set_viseme(self, viseme: str | int, openness: float = 1.0) -> tuple[str, float]:
+        """Set the active phonetic mouth viseme (co-blends with current emotion)."""
+        animator, _ = self._ensure_procedural()
+        return animator.set_viseme(viseme, openness=openness)
+
+    def clear_viseme(self) -> None:
+        """Clear the active viseme so the mouth returns to the active emotion."""
+        if self.animator is not None:
+            self.animator.clear_viseme()
+
+    def set_params(self, **overrides: float) -> None:
+        """Override individual facial rig parameters directly."""
+        animator, _ = self._ensure_procedural()
+        animator.set_params(**overrides)
+
+    def clear_params(self) -> None:
+        """Clear manual parameter overrides."""
+        if self.animator is not None:
+            self.animator.clear_params()
+
+    def trigger_blink(self, left: bool = True, right: bool = True) -> None:
+        """Trigger a natural blink (or wink when only one side is True)."""
+        animator, _ = self._ensure_procedural()
+        animator.trigger_blink(left=left, right=right)
+
     # --- Face composition and presentation ---
 
     def set_face(
         self,
         parts_selected: t.Mapping[str, t.Sequence[str]],
     ) -> t.Any:
-        """Composite selected sprites into one unscaled face image.
+        """Composite selected sprites or render a procedural vector face frame."""
+        if self.render_mode == "procedural":
+            animator, renderer = self._ensure_procedural()
+            emotion_applied = False
+            gaze_applied = False
+            talk_applied = False
+            idle_parts = 0
 
-        Missing parts use their ``("idle", "1")`` sprite. Parts are stacked in
-        ``global_parts`` order, normally Eyes, Nose, then Mouth. Native NumPy
-        arrays or Pygame surfaces avoid repeated Pillow conversion; Pillow
-        images are supported as a fallback.
+            for part, sequence in parts_selected.items():
+                if not sequence:
+                    continue
+                seq_name = str(sequence[0])
+                frame_id = str(sequence[1]) if len(sequence) > 1 else "1"
 
-        Args:
-            parts_selected: Mapping from part name to an expression/frame pair.
-                Frame identifiers must match the cached string keys.
+                if seq_name == "idle":
+                    idle_parts += 1
+                    if part == "Eyes":
+                        animator.clear_gaze()
+                    elif part == "Mouth":
+                        animator.clear_viseme()
+                elif seq_name == "blink":
+                    try:
+                        f_num = int(frame_id)
+                    except ValueError:
+                        f_num = 1
+                    closure = max(0.0, 1.0 - abs(f_num - 4) / 3.0)
+                    open_val = max(0.0, 1.0 - closure)
+                    animator.set_params(left_eye_open=open_val, right_eye_open=open_val)
+                elif seq_name == "talk":
+                    animator.set_viseme(frame_id)
+                    talk_applied = True
+                else:
+                    gaze_vec = self._gaze_vector_for_sequence(seq_name)
+                    if gaze_vec is not None:
+                        animator.set_gaze(gaze_vec[0], gaze_vec[1], smooth=False)
+                        gaze_applied = True
+                    elif not emotion_applied and self._is_known_emotion_name(seq_name):
+                        animator.set_emotion(seq_name)
+                        emotion_applied = True
 
-        Returns:
-            A BGR NumPy array for OpenCV or a surface for Pygame. An unsupported
-            backend falls through and returns ``None``.
+            if (
+                idle_parts > 0
+                and idle_parts == len(parts_selected)
+                and not emotion_applied
+                and not gaze_applied
+                and not talk_applied
+            ):
+                # Reset manual blink overrides & gaze/viseme when returning to idle.
+                animator.clear_params()
+                animator.clear_gaze()
+                animator.clear_viseme()
+                if len(parts_selected) >= len(global_parts):
+                    animator.set_emotion("neutral")
 
-        Raises:
-            KeyError: If a selected part, expression, or frame is unavailable.
-            ValueError: If NumPy slices have incompatible dimensions.
-            TypeError: If the sprites are not supported image objects.
+            params = animator.snap_to_target()
+            # Always return a fresh writable array so callers (e.g. robot.py PIP)
+            # can safely draw directly onto the returned frame.
+            bgr = renderer.render(params, t=time.monotonic())
+            return self._wrap_rendered_frame(bgr)
 
-        Example:
-            image = face.set_face({"Eyes": ("idle", "1")})
-            face.display_face(image)
-        """
         character = self.character
         images = {}
         for part in global_parts:
@@ -561,6 +834,10 @@ class Face:
             return
         self.last_face_image = image_
         self.face_update_counter += 1
+
+        if getattr(self, "headless", False):
+            self._notify_screen_rendered(render_engine=f"{IMAGE_OPTION}_headless")
+            return
 
         if IMAGE_OPTION == "pygame":
             try:
@@ -913,6 +1190,15 @@ class Face:
         if getattr(self, "show_face", True):
             self.rendering_sequence = True
             try:
+                if self.render_mode == "procedural":
+                    self._generate_face_procedural(
+                        parts_selected=parts_selected,
+                        stop_event=stop_event,
+                        delay=delay,
+                        start_time=start_time,
+                    )
+                    return
+
                 max_length = self.get_sequence_length(parts_selected)
                 i = 0
                 while i < max_length:
@@ -980,6 +1266,129 @@ class Face:
         if stop_condition is not None and stop_event is not None:
             if "face" in stop_condition:
                 stop_event.set()
+
+    def _generate_face_procedural(
+        self,
+        parts_selected: t.Mapping[str, t.Sequence[t.Any]],
+        stop_event: threading.Event | None = None,
+        delay: float = 0.5,
+        start_time: float | None = None,
+    ) -> None:
+        """Render any legacy or emotion/viseme sequence smoothly at ~30 FPS."""
+        animator, renderer = self._ensure_procedural()
+        max_length = self.get_sequence_length(parts_selected)
+        if max_length == 0:
+            return
+
+        has_talk = False
+        has_blink = False
+        target_emotion: str | None = None
+        target_gaze: tuple[float, float] | None = None
+        reset_idle = False
+
+        for part, part_data in parts_selected.items():
+            seq_name = str(part_data[0])
+            if seq_name == "talk":
+                has_talk = True
+            elif seq_name == "blink":
+                has_blink = True
+            elif seq_name == "idle":
+                if part == "Eyes":
+                    animator.clear_gaze()
+                elif part == "Mouth":
+                    animator.clear_viseme()
+                reset_idle = True
+            else:
+                gv = self._gaze_vector_for_sequence(seq_name)
+                if gv is not None:
+                    target_gaze = gv
+                elif self._is_known_emotion_name(seq_name):
+                    target_emotion = seq_name
+
+        if target_emotion is not None:
+            animator.set_emotion(target_emotion, transition_s=0.28)
+        elif reset_idle and not has_talk and not has_blink and target_gaze is None:
+            animator.clear_params()
+            animator.clear_gaze()
+            animator.clear_viseme()
+            if len(parts_selected) >= len(global_parts):
+                animator.set_emotion("neutral", transition_s=0.28)
+
+        if target_gaze is not None:
+            animator.set_gaze(target_gaze[0], target_gaze[1], smooth=True)
+
+        if has_blink and not has_talk:
+            animator.trigger_blink()
+
+        seq_duration = max_length * delay
+        if has_talk:
+            total_duration = seq_duration
+        elif has_blink:
+            total_duration = max(0.24, min(seq_duration, 0.35))
+        elif target_emotion is not None:
+            total_duration = max(0.45, min(seq_duration, 1.2))
+        elif target_gaze is not None:
+            total_duration = max(0.32, min(seq_duration, 0.8))
+        else:
+            total_duration = max(0.22, min(seq_duration, 0.8))
+
+        anchor = start_time if start_time is not None else time.time()
+        frame_dt = 1.0 / 30.0
+        is_main = threading.current_thread() is threading.main_thread()
+
+        try:
+            step_idx = 0
+            while getattr(self, "show_face", True):
+                if stop_event is not None and stop_event.is_set():
+                    break
+
+                now_wall = time.time()
+                elapsed = now_wall - anchor
+                if elapsed >= total_duration:
+                    break
+                if start_time is None and elapsed < 0.0:
+                    elapsed = 0.0
+
+                # Update viseme/gaze token from current logical sequence frame.
+                i = max(0, min(max_length - 1, int(max(0.0, elapsed) / delay)))
+                for part, part_data in parts_selected.items():
+                    seq_name = str(part_data[0])
+                    frames = part_data[1]
+                    if not frames:
+                        continue
+                    frame_val = frames[i] if i < len(frames) else frames[-1]
+                    if seq_name == "talk":
+                        animator.set_viseme(frame_val)
+                    elif seq_name != "blink" and seq_name != "idle":
+                        gv = self._gaze_vector_for_sequence(seq_name)
+                        if gv is not None:
+                            animator.set_gaze(gv[0], gv[1], smooth=True)
+
+                t0 = time.monotonic()
+                params = animator.step(frame_dt)
+                bgr = renderer.render(params, t=t0)
+                self.display_face(self._wrap_rendered_frame(bgr))
+                self._last_anim_time = t0
+                step_idx += 1
+
+                rem = frame_dt - (time.monotonic() - t0)
+                if rem > 0:
+                    if IMAGE_OPTION == "cv" and not self.headless and is_main:
+                        with self.lock:
+                            cv2.waitKey(max(1, int(rem * 1000)))
+                    else:
+                        time.sleep(rem)
+                elif self.headless and step_idx > 240:
+                    # Safety guard in case a huge duration is requested headlessly.
+                    break
+        finally:
+            if has_talk:
+                animator.clear_viseme()
+                # Smoothly return mouth to emotion shape in one crisp frame.
+                params = animator.step(frame_dt)
+                self.display_face(
+                    self._wrap_rendered_frame(renderer.render(params, t=time.monotonic()))
+                )
 
     def generate_repetition(
         self,

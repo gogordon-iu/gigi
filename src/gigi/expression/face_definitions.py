@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Dict, List, Tuple, Any
 
 from gigi.core.config import ASSETS_DIR
+from gigi.expression.face_rig import EMOTION_NAMES, VISEME_NAMES
 
 
 # --- Asset Location and Shared Face Regions ---
@@ -145,6 +146,14 @@ backward compatibility.
 for part, part_seq in CHARACTERS["fuzzy"]["part_sequence"].items():
     for seq in part_seq:
         BASIC_SEQUENCES[seq[0]] = {part: (seq[0], [str(i) for i in seq[1]])}
+
+# Register all procedural emotion presets in BASIC_SEQUENCES without overriding
+# legacy sprite entries (such as "idle", "blink", "talk", "smile", "look_*").
+for _emotion_name in EMOTION_NAMES:
+    if _emotion_name not in BASIC_SEQUENCES:
+        BASIC_SEQUENCES[_emotion_name] = {
+            part: (_emotion_name, ["1"]) for part in GLOBAL_PARTS
+        }
 
 
 # --- Backward-Compatibility Aliases ---

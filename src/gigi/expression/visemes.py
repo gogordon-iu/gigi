@@ -44,10 +44,170 @@ Design notes:
 import time
 import threading
 import re
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Sequence
 
 from gigi.expression.face_display import Face
 from gigi.expression.speech import Speech
+
+
+# --- Lightweight Text-to-Viseme Engine (English + Spanish, zero deps) ---
+
+_DIGRAPH_VISEMES: Dict[str, str] = {
+    "th": "TH",
+    "sh": "SZ",
+    "ch": "SZ",
+    "ph": "FV",
+    "wh": "OO",
+    "qu": "OO",
+    "oo": "OO",
+    "ee": "EE",
+    "ea": "EE",
+    "ie": "EE",
+    "ou": "OH",
+    "ow": "OH",
+    "oa": "OH",
+    "ai": "EE",
+    "ay": "EE",
+    "oi": "OH",
+    "oy": "OH",
+    "au": "AA",
+    "aw": "AA",
+    "ue": "OO",
+}
+
+_CHAR_VISEMES: Dict[str, str] = {
+    "p": "MBP",
+    "b": "MBP",
+    "m": "MBP",
+    "f": "FV",
+    "v": "FV",
+    "s": "SZ",
+    "z": "SZ",
+    "c": "SZ",
+    "x": "SZ",
+    "j": "SZ",
+    "g": "IH",
+    "k": "IH",
+    "q": "OO",
+    "t": "TH",
+    "d": "TH",
+    "n": "IH",
+    "l": "TH",
+    "r": "IH",
+    "h": "AA",
+    "y": "EE",
+    "w": "OO",
+    "a": "AA",
+    "e": "EE",
+    "i": "IH",
+    "o": "OH",
+    "u": "OO",
+}
+
+
+def text_to_visemes(text: str) -> List[str]:
+    """Convert plain English or Spanish text into a phonetic viseme sequence.
+
+    Uses fast zero-dependency rule-based grapheme mapping with common digraphs
+    (``th``, ``sh``, ``ch``, ``ph``, ``oo``, ``ee``, ``ou``...), silent-prefix
+    and silent-trailing-``e`` handling, and punctuation pause markers (``SIL``).
+    """
+    if not text:
+        return []
+
+    tokens = re.findall(r"[A-Za-zÀ-ÖØ-öø-ÿ']+|[.,!?;:]", text)
+    out: List[str] = []
+
+    for tok in tokens:
+        if tok in ".,!?;:":
+            if out and out[-1] != "SIL":
+                out.append("SIL")
+            continue
+
+        word = tok.lower().replace("'", "")
+        # Normalize common accented vowels for Spanish bilingual activities.
+        for src, dst in (("á", "a"), ("é", "e"), ("í", "i"), ("ó", "o"), ("ú", "u"), ("ñ", "n")):
+            word = word.replace(src, dst)
+
+        if not word:
+            continue
+
+        # Handle silent leading digraphs (knight -> nite, write -> rite)
+        i = 0
+        if len(word) >= 3 and word[:2] in ("kn", "wr", "gn"):
+            i = 1
+
+        # Drop silent trailing 'e' on longer words (e.g., "smile" -> "smil")
+        end = len(word)
+        if end >= 4 and word.endswith("e") and word[-2] not in "aeiouy":
+            end -= 1
+
+        while i < end:
+            pair = word[i : i + 2]
+            if len(pair) == 2 and pair in _DIGRAPH_VISEMES:
+                vis = _DIGRAPH_VISEMES[pair]
+                i += 2
+            else:
+                ch = word[i]
+                vis = _CHAR_VISEMES.get(ch, "IH")
+                i += 1
+            if not out or out[-1] != vis:
+                out.append(vis)
+
+    return out
+
+
+def align_visemes_to_envelope(
+    visemes: Sequence[str],
+    envelope: Sequence[float],
+    silence_threshold: float = 0.06,
+) -> List[str]:
+    """Align a sequence of viseme labels onto an acoustic amplitude envelope.
+
+    Silent frames (``env < silence_threshold``) emit ``"SIL:0.00"``. Voiced
+    regions step proportionally across ``visemes`` and emit
+    ``"<VISEME>:<openness:.2f>"`` tokens suitable for ``ProceduralFaceRenderer``.
+    """
+    n_env = len(envelope)
+    if n_env == 0:
+        return []
+    if not visemes:
+        result = []
+        for env in envelope:
+            v = min(1.0, max(0.0, float(env)))
+            if v < silence_threshold:
+                result.append("SIL:0.00")
+            elif v < 0.35:
+                result.append(f"IH:{v:.2f}")
+            elif v < 0.68:
+                result.append(f"OH:{v:.2f}")
+            else:
+                result.append(f"AA:{v:.2f}")
+        return result
+
+    active_indices = [
+        idx for idx, env in enumerate(envelope)
+        if float(env) >= silence_threshold
+    ]
+    if not active_indices:
+        return ["SIL:0.00"] * n_env
+
+    # Strip SIL markers for voiced slot mapping; envelope silences carry pauses.
+    voiced_visemes = [v for v in visemes if v != "SIL"] or list(visemes)
+    n_vis = len(voiced_visemes)
+    n_active = len(active_indices)
+
+    out = ["SIL:0.00"] * n_env
+    for rank, env_idx in enumerate(active_indices):
+        env_val = min(1.0, max(0.0, float(envelope[env_idx])))
+        v_idx = min(n_vis - 1, int((rank * n_vis) / max(1, n_active)))
+        vis_name = voiced_visemes[v_idx]
+        # Scale openness organically with amplitude while keeping shape readable.
+        openness = min(1.0, max(0.28, 0.32 + 0.68 * env_val))
+        if vis_name == "MBP":
+            openness = min(1.0, max(0.55, env_val))
+        out[env_idx] = f"{vis_name}:{openness:.2f}"
+    return out
 
 
 class Viseme:
@@ -102,48 +262,23 @@ class Viseme:
 
     # --- Envelope-to-Sprite Mapping ---
 
-    def set_viseme(self, envelope_: List[float]) -> Dict[str, Any]:
-        """Map audio amplitude samples to one-based mouth sprite indices.
+    def set_viseme(self, envelope_: List[float], text: Optional[str] = None) -> Dict[str, Any]:
+        """Map audio amplitude samples to mouth frames or phonetic viseme tokens.
 
-        The first ``talk`` sequence in the face's mouth configuration determines
-        the frame count. If no ``talk`` sequence exists, four frames are assumed.
-        For frame count ``N``, each sample ``env`` maps to
-        ``str(min(N, int(env * N) + 1))``. For normalized amplitudes, zero selects
-        the first frame and one selects the final frame.
-
-        This method preserves envelope timing by producing exactly one frame
-        index per input sample. It neither normalizes nor smooths the envelope;
-        extraction and preprocessing are the speech component's responsibility.
-
-        Args:
-            envelope_: Audio amplitude samples, expected to be finite and
-                normalized to the range ``[0, 1]``. An empty list produces an
-                empty mouth frame sequence.
-
-        Returns:
-            Renderer selection dictionary of the form
-            ``{"Mouth": ("talk", ["1", "2", ...])}``.
-
-        Raises:
-            KeyError: Required face configuration keys are missing.
-            IndexError: A configured mouth sequence lacks its expected entries.
-            TypeError: The configuration or envelope samples have incompatible
-                types.
-            ValueError: An amplitude cannot be converted to an integer, for
-                example because it is NaN.
-            OverflowError: An amplitude is infinite.
-
-        Example:
-            With a four-frame ``talk`` sequence,
-            ``set_viseme([0.0, 0.5, 1.0])`` returns
-            ``{"Mouth": ("talk", ["1", "3", "4"])}``.
-
-        Notes:
-            Only the upper frame index is capped. Inputs outside the expected
-            range are not validated, and negative samples can produce invalid
-            frame indices. The configured ``talk`` sequence is expected to
-            contain at least one frame.
+        When ``text`` is omitted (legacy mode), emits one-based sprite indices
+        ``"1".."N"`` for 100% backward compatibility. When ``text`` is supplied
+        and the attached face uses ``render_mode == "procedural"``, aligns
+        phonetic visemes from ``text_to_visemes(text)`` onto ``envelope_`` and
+        emits ``"<VISEME>:<openness>"`` tokens.
         """
+        if (
+            text
+            and getattr(self.face, "render_mode", "sprite") == "procedural"
+        ):
+            viseme_seq = text_to_visemes(text)
+            tokens = align_visemes_to_envelope(viseme_seq, envelope_)
+            return {"Mouth": ("talk", tokens)}
+
         mouth_sequences = self.face.character["part_sequence"]["Mouth"]
         talk_length = 4
         for seq in mouth_sequences:
@@ -165,40 +300,11 @@ class Viseme:
     # --- Sequence Generation Without Playback ---
 
     def generate_viseme_sequence(self, text: Optional[str] = None, file: Optional[str] = None) -> Optional[Dict[str, Any]]:
-        """Load or synthesize audio and return its mouth animation sequence.
-
-        Both source arguments are forwarded unchanged to the speech component,
-        which determines source selection and cache behavior. No audio is played
-        and no activity logging or gaze redirection occurs.
-
-        Args:
-            text: Text to synthesize, if supported by the speech component.
-            file: Audio file to load, if supported by the speech component.
-
-        Returns:
-            Mouth sequence from ``set_viseme`` when the resolved audio file is
-            present in the speech cache; otherwise ``None``.
-
-        Raises:
-            Exception: Errors from ``Speech.update_audio_objects`` propagate
-                unchanged.
-            KeyError: A cached audio object has no ``envelope`` entry.
-            TypeError: Cached data or envelope values have incompatible types.
-            IndexError: Mouth sequence configuration is malformed.
-            ValueError: An envelope sample cannot be converted to an integer.
-            OverflowError: An envelope sample is infinite.
-
-        Example:
-            Generate frames for later rendering::
-
-                sequence = viseme.generate_viseme_sequence(file="greeting.wav")
-                if sequence is not None:
-                    print(sequence["Mouth"])
-        """
+        """Load or synthesize audio and return its mouth animation sequence."""
         actual_file = self.speech.update_audio_objects(file=file, text=text)
         if actual_file and actual_file in self.speech.audio_objects:
             envelope = self.speech.audio_objects[actual_file]["envelope"]
-            return self.set_viseme(envelope)
+            return self.set_viseme(envelope, text=text)
         return None
 
     # --- Coordinated Playback and Character Behavior ---
@@ -289,7 +395,7 @@ class Viseme:
             return
 
         envelope = self.speech.audio_objects[actual_file]["envelope"]
-        talk_sequence = self.set_viseme(envelope)
+        talk_sequence = self.set_viseme(envelope, text=text)
 
         # A mutable single-element list lets the worker publish its actual
         # playback start time using Speech.play_audio's existing interface.
