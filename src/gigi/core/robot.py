@@ -479,14 +479,22 @@ class Character:
             self.face.display_image_file(filename=None)
             face_parts = []
             if face_data:
+                has_sequence_or_viseme = (
+                    'parts' in face_data
+                    or 'sequence' in face_data
+                    or viseme_sequence is not None
+                )
                 if 'emotion' in face_data and hasattr(self.face, 'set_emotion'):
                     self.face.set_emotion(
                         face_data['emotion'],
                         intensity=float(face_data.get('intensity', 1.0)),
-                        animate=False,
+                        animate=not has_sequence_or_viseme,
                     )
                 elif 'emotions' in face_data and hasattr(self.face, 'blend_emotions'):
-                    self.face.blend_emotions(face_data['emotions'], animate=False)
+                    self.face.blend_emotions(
+                        face_data['emotions'],
+                        animate=not has_sequence_or_viseme,
+                    )
                 if 'parts' in face_data:
                     face_parts.append([0.5, face_data['parts']])
                 elif 'sequence' in face_data:

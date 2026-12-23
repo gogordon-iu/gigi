@@ -1135,6 +1135,18 @@ class FaceAnimator:
         total_w = sum(self._emotion_weights.values())
         if total_w <= 1e-6:
             blended = dict(neutral)
+        elif len(self._emotion_weights) == 1:
+            emo, w = next(iter(self._emotion_weights.items()))
+            preset = EMOTION_PRESETS[emo]
+            if emo == "neutral":
+                blended = dict(neutral)
+            else:
+                # Supports both partial intensity (0..1) and exaggeration (>1.0..1.5)
+                # by scaling linearly away from neutral; FaceParams.clamp() bounds it.
+                blended = {
+                    name: neutral[name] + (preset[name] - neutral[name]) * w
+                    for name in _PARAM_NAMES
+                }
         elif total_w < 1.0:
             # Partial intensity blends cleanly against neutral.
             rem = 1.0 - total_w

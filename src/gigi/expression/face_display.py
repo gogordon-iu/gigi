@@ -611,11 +611,10 @@ class Face:
         if animate:
             self._animate_transition(max(0.30, float(transition_s) * 1.6))
         else:
-            params = animator.get_rendered_params()
-            # Keep immediate render responsive while allowing springs to catch up
-            # when an animation loop is running.
-            if self.headless:
+            if self.headless or transition_s <= 0:
                 params = animator.snap_to_target()
+            else:
+                params = animator.get_rendered_params()
             self.display_face(self._wrap_rendered_frame(renderer.render(params, t=time.monotonic())))
         return resolved
 
@@ -638,7 +637,10 @@ class Face:
         if animate:
             self._animate_transition(max(0.30, float(transition_s) * 1.6))
         else:
-            params = animator.snap_to_target() if self.headless else animator.get_rendered_params()
+            if self.headless or transition_s <= 0:
+                params = animator.snap_to_target()
+            else:
+                params = animator.get_rendered_params()
             self.display_face(self._wrap_rendered_frame(renderer.render(params, t=time.monotonic())))
         return clean
 
@@ -655,7 +657,10 @@ class Face:
         if animate:
             self._animate_transition(max(0.30, float(transition_s) * 1.6))
         else:
-            params = animator.snap_to_target() if self.headless else animator.get_rendered_params()
+            if self.headless or transition_s <= 0:
+                params = animator.snap_to_target()
+            else:
+                params = animator.get_rendered_params()
             self.display_face(self._wrap_rendered_frame(renderer.render(params, t=time.monotonic())))
         return clean
 
@@ -747,17 +752,24 @@ class Face:
                 and not gaze_applied
                 and not talk_applied
             ):
-                # Reset manual blink overrides & gaze/viseme when returning to idle.
+                # Reset manual blink overrides, gaze, viseme, and emotion when
+                # returning to idle (note: legacy basic_sequences["idle"] only
+                # contains the single "Nose" part).
                 animator.clear_params()
                 animator.clear_gaze()
                 animator.clear_viseme()
-                if len(parts_selected) >= len(global_parts):
-                    animator.set_emotion("neutral")
+                animator.set_emotion("neutral")
 
-            params = animator.snap_to_target()
+            # Keep natural autonomous blinking, breathing, and in-progress
+            # spring transitions smooth during repeated set_face() calls
+            # (e.g. 20 FPS vision/follow_face loops).
+            now_m = time.monotonic()
+            dt = max(0.0, min(0.1, now_m - getattr(self, "_last_anim_time", now_m)))
+            self._last_anim_time = now_m
+            params = animator.step(dt)
             # Always return a fresh writable array so callers (e.g. robot.py PIP)
             # can safely draw directly onto the returned frame.
-            bgr = renderer.render(params, t=time.monotonic())
+            bgr = renderer.render(params, t=now_m)
             return self._wrap_rendered_frame(bgr)
 
         character = self.character
@@ -1197,69 +1209,68 @@ class Face:
                         delay=delay,
                         start_time=start_time,
                     )
-                    return
-
-                max_length = self.get_sequence_length(parts_selected)
-                i = 0
-                while i < max_length:
-                    if not getattr(self, "show_face", True):
-                        break
-
-                    if start_time is not None:
-                        elapsed = time.time() - start_time
-                        # A future start time selects the first frame rather
-                        # than using negative Python indices into sprite lists.
-                        i = max(0, int(elapsed / delay))
-                        if i >= max_length:
+                else:
+                    max_length = self.get_sequence_length(parts_selected)
+                    i = 0
+                    while i < max_length:
+                        if not getattr(self, "show_face", True):
                             break
 
-                    frame_start_time = time.time()
-                    face = {}
-                    for part, part_data in parts_selected.items():
-                        if i < len(part_data[1]):
-                            face[part] = (part_data[0], part_data[1][i])
-                    face_image = self.set_face(face)
-                    self.display_face(face_image)
+                        if start_time is not None:
+                            elapsed = time.time() - start_time
+                            # A future start time selects the first frame rather
+                            # than using negative Python indices into sprite lists.
+                            i = max(0, int(elapsed / delay))
+                            if i >= max_length:
+                                break
 
-                    if start_time is not None:
-                        next_frame_time = start_time + (i + 1) * delay
-                        left_delay = next_frame_time - time.time()
-                    else:
-                        current_time = time.time() - frame_start_time
-                        left_delay = delay - current_time
+                        frame_start_time = time.time()
+                        face = {}
+                        for part, part_data in parts_selected.items():
+                            if i < len(part_data[1]):
+                                face[part] = (part_data[0], part_data[1][i])
+                        face_image = self.set_face(face)
+                        self.display_face(face_image)
 
-                    if left_delay > 0:
-                        if IMAGE_OPTION == "pygame":
-                            time.sleep(left_delay)
-                        elif IMAGE_OPTION == "cv":
-                            try:
-                                if getattr(self, "show_face", True):
-                                    import threading
+                        if start_time is not None:
+                            next_frame_time = start_time + (i + 1) * delay
+                            left_delay = next_frame_time - time.time()
+                        else:
+                            current_time = time.time() - frame_start_time
+                            left_delay = delay - current_time
 
-                                    if (
-                                        threading.current_thread()
-                                        is not threading.main_thread()
-                                    ):
-                                        time.sleep(left_delay)
-                                    else:
-                                        with self.lock:
-                                            # waitKey(0) blocks indefinitely;
-                                            # sub-millisecond waits must stay
-                                            # positive after conversion.
-                                            cv2.waitKey(
-                                                max(1, int(left_delay * 1000))
-                                            )
-                            except Exception as e:
-                                print(
-                                    "[Face] Warning: Error during "
-                                    f"generate_face waitKey: {e}"
-                                )
+                        if left_delay > 0:
+                            if IMAGE_OPTION == "pygame":
+                                time.sleep(left_delay)
+                            elif IMAGE_OPTION == "cv":
+                                try:
+                                    if getattr(self, "show_face", True):
+                                        import threading
 
-                    if start_time is None:
-                        i += 1
-                    if stop_event:
-                        if stop_event.is_set():
-                            break
+                                        if (
+                                            threading.current_thread()
+                                            is not threading.main_thread()
+                                        ):
+                                            time.sleep(left_delay)
+                                        else:
+                                            with self.lock:
+                                                # waitKey(0) blocks indefinitely;
+                                                # sub-millisecond waits must stay
+                                                # positive after conversion.
+                                                cv2.waitKey(
+                                                    max(1, int(left_delay * 1000))
+                                                )
+                                except Exception as e:
+                                    print(
+                                        "[Face] Warning: Error during "
+                                        f"generate_face waitKey: {e}"
+                                    )
+
+                        if start_time is None:
+                            i += 1
+                        if stop_event:
+                            if stop_event.is_set():
+                                break
             finally:
                 self.rendering_sequence = False
 
@@ -1273,8 +1284,20 @@ class Face:
         stop_event: threading.Event | None = None,
         delay: float = 0.5,
         start_time: float | None = None,
+        max_frames: int | None = 900,
     ) -> None:
-        """Render any legacy or emotion/viseme sequence smoothly at ~30 FPS."""
+        """Render any legacy or emotion/viseme sequence smoothly at ~30 FPS.
+
+        Args:
+            max_frames: Safety frame cap applied in headless mode (defaults to
+                900 frames / ~30 s at 30 FPS). Pass ``None`` to disable the cap.
+        """
+        if not math.isfinite(delay) or delay <= 0:
+            raise ValueError("delay must be finite and greater than zero")
+        if start_time is not None and not math.isfinite(start_time):
+            raise ValueError("start_time must be finite")
+        if max_frames is not None and max_frames <= 0:
+            raise ValueError("max_frames must be positive or None")
         animator, renderer = self._ensure_procedural()
         max_length = self.get_sequence_length(parts_selected)
         if max_length == 0:
@@ -1311,8 +1334,7 @@ class Face:
             animator.clear_params()
             animator.clear_gaze()
             animator.clear_viseme()
-            if len(parts_selected) >= len(global_parts):
-                animator.set_emotion("neutral", transition_s=0.28)
+            animator.set_emotion("neutral", transition_s=0.28)
 
         if target_gaze is not None:
             animator.set_gaze(target_gaze[0], target_gaze[1], smooth=True)
@@ -1378,8 +1400,15 @@ class Face:
                             cv2.waitKey(max(1, int(rem * 1000)))
                     else:
                         time.sleep(rem)
-                elif self.headless and step_idx > 240:
-                    # Safety guard in case a huge duration is requested headlessly.
+                if (
+                    self.headless
+                    and max_frames is not None
+                    and step_idx >= max_frames
+                ):
+                    print(
+                        f"[Face] Headless procedural sequence truncated at "
+                        f"max_frames={max_frames}."
+                    )
                     break
         finally:
             if has_talk:

@@ -193,7 +193,9 @@ def align_visemes_to_envelope(
         return ["SIL:0.00"] * n_env
 
     # Strip SIL markers for voiced slot mapping; envelope silences carry pauses.
-    voiced_visemes = [v for v in visemes if v != "SIL"] or list(visemes)
+    voiced_visemes = [v for v in visemes if v != "SIL"]
+    if not voiced_visemes:
+        return ["SIL:0.00"] * n_env
     n_vis = len(voiced_visemes)
     n_active = len(active_indices)
 

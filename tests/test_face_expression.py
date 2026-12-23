@@ -110,6 +110,16 @@ class TestFaceRigAndEmotions(unittest.TestCase):
         self.assertGreater(blended.blush, 0.5)
         self.assertGreater(blended.mouth_smile, 0.35)
 
+    def test_intensity_above_one_exaggerates(self):
+        anim = FaceAnimator(autonomous_idle=False)
+        anim.set_emotion("curious", intensity=1.0)
+        normal = anim.snap_to_target()
+        anim.set_emotion("curious", intensity=1.4)
+        exaggerated = anim.snap_to_target()
+        self.assertGreater(exaggerated.left_brow_y, normal.left_brow_y)
+        self.assertGreater(exaggerated.head_tilt, normal.head_tilt)
+        self.assertLessEqual(exaggerated.head_tilt, 1.0)
+
     def test_valence_arousal_mapping(self):
         anim = FaceAnimator(autonomous_idle=False)
         anim.set_valence_arousal(0.9, 0.9)
@@ -184,6 +194,10 @@ class TestVisemes(unittest.TestCase):
         self.assertTrue(tokens[5].startswith("SIL:"))
         self.assertTrue(tokens[-1].startswith("SIL:"))
         self.assertFalse(tokens[3].startswith("SIL:"))
+
+    def test_align_visemes_all_sil_stays_silent(self):
+        tokens = align_visemes_to_envelope(["SIL", "SIL"], [0.0, 0.8, 0.9, 0.0])
+        self.assertEqual(tokens, ["SIL:0.00", "SIL:0.00", "SIL:0.00", "SIL:0.00"])
 
     def test_viseme_legacy_and_procedural_modes(self):
         face = Face(headless=True, render_mode="procedural")
@@ -312,6 +326,64 @@ class TestFaceHeadlessCompatibility(unittest.TestCase):
             face.display_text("Test message")
             face.display_text(None)
             self.assertTrue(face.show_face)
+
+            # Regression: generate_face stop_condition notifies stop_event in procedural mode
+            import threading
+            ev = threading.Event()
+            face.generate_face(
+                BASIC_SEQUENCES["blink"],
+                stop_event=ev,
+                stop_condition={"face"},
+                delay=0.05,
+            )
+            self.assertTrue(ev.is_set(), "stop_condition={'face'} must set stop_event in procedural mode")
+
+            # Regression: _generate_face_procedural rejects non-positive delay and max_frames
+            with self.assertRaises(ValueError):
+                face._generate_face_procedural(BASIC_SEQUENCES["blink"], delay=0.0)
+            with self.assertRaises(ValueError):
+                face._generate_face_procedural(BASIC_SEQUENCES["blink"], delay=0.05, max_frames=0)
+
+            # Regression: legacy 1-part basic_sequences["idle"] resets emotion back to neutral
+            face.set_emotion("smug")
+            self.assertEqual(face.get_face_state()["emotion"], "smug")
+            face.run_sequence("idle")
+            self.assertEqual(face.get_face_state()["emotion"], "neutral")
+
+            # Regression: set_face keeps autonomous blinking alive (not frozen)
+            face.set_emotion("happy")
+            face.animator.autonomous_idle = True
+            face.trigger_blink(True, True)
+            face.animator.step(0.065)  # mid-blink closure
+            import time as _time
+            face._last_anim_time = _time.monotonic()
+            blink_frame = face.set_face({"Eyes": ("idle", "1")})
+            self.assertIsInstance(blink_frame, np.ndarray)
+            self.assertLess(face.animator.get_rendered_params().left_eye_open, 0.35)
+
+            # Regression: robot.run_character standalone emotion uses animate=True
+            from gigi.core.robot import Character
+            called = []
+
+            class _SpyFace:
+                IMAGE_OPTION = "cv"
+                render_mode = "procedural"
+                show_face = True
+
+                def display_image_file(self, filename=None):
+                    pass
+
+                def set_emotion(self, emotion, intensity=1.0, animate=False):
+                    called.append((emotion, intensity, animate))
+
+            dummy = object.__new__(Character)
+            dummy.face = _SpyFace()
+            dummy.speech = None
+            dummy.viseme = None
+            dummy.movement = None
+            dummy.egocentric_db = {}
+            dummy.run_character(face_data={"emotion": "surprised"})
+            self.assertEqual(called, [("surprised", 1.0, True)])
         finally:
             face.stop_face()
 
