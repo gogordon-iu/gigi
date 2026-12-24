@@ -10,7 +10,7 @@ robot actions.
 Providers:
     BaseLLMClient: Interface implemented by concrete providers.
     OllamaLLMClient: HTTP client for local Ollama models. The default endpoint is
-        ``http://localhost:11434`` and the default model is ``qwen2.5:0.5b``.
+        ``http://localhost:11434`` and the default model is ``qwen3.5:0.8b``.
     OpenAILLMClient: Wrapper around the optional OpenAI Python SDK.
     LLMClient: Backward-compatible alias for OllamaLLMClient, not a separate
         factory implementation.
@@ -34,7 +34,7 @@ Design:
     There is no direct interaction with robot sensors or actuators.
 
 Example:
-    >>> client = LLMClient(model="qwen2.5:0.5b")
+    >>> client = LLMClient(model="qwen3.5:0.8b")
     >>> # Requires a running Ollama server with this model installed.
     >>> reply = client.get_completion(
     ...     "You are a helpful robot assistant.", "Say hello."
@@ -92,7 +92,7 @@ class OllamaLLMClient(BaseLLMClient):
 
     Attributes:
         base_url: Ollama server endpoint, including scheme and optional port.
-        model: Ollama model identifier, such as ``qwen2.5:0.5b``.
+        model: Ollama model identifier, such as ``qwen3.5:0.8b``.
     """
 
     def __init__(self, base_url: Optional[str] = None, model: Optional[str] = None) -> None:
@@ -103,11 +103,11 @@ class OllamaLLMClient(BaseLLMClient):
                 ``OLLAMA_BASE_URL``, defaulting to ``http://localhost:11434``
                 when the environment variable is absent.
             model: Model identifier. A missing or empty value falls back to
-                ``OLLAMA_MODEL``, defaulting to ``qwen2.5:0.5b`` when the
+                ``OLLAMA_MODEL``, defaulting to ``qwen3.5:0.8b`` when the
                 environment variable is absent.
         """
         self.base_url: str = base_url or os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-        self.model: str = model or os.getenv("OLLAMA_MODEL", "qwen2.5:0.5b")
+        self.model: str = model or os.getenv("OLLAMA_MODEL", "qwen3.5:0.8b")
 
     def get_completion(self, system_prompt: str, user_prompt: str, json_mode: bool = False) -> Optional[str]:
         """Request a complete response from Ollama.

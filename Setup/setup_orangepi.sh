@@ -22,10 +22,7 @@ sudo apt install -y \
   wget \
   ca-certificates \
   tar \
-  pocketsphinx \
-  python3-pocketsphinx \
   portaudio19-dev \
-  espeak \
   cmake \
   i2c-tools \
   gpiod \
@@ -83,9 +80,6 @@ pip install --upgrade pip
 if [ -f "$PROJECT_ROOT/pyproject.toml" ]; then
   pip install -e "$PROJECT_ROOT"
 fi
-
-# CPU-only PyTorch for resource-constrained SBCs
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu || true
 
 # 5. Set speaker volume if hardware ALSA device exists
 echo "[*] Adjusting default PCM audio level..."

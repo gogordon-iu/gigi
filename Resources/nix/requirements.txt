@@ -1,3 +1,0 @@
-numpy
-onnxruntime
-phonemizer==2.2.1

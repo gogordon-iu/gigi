@@ -17,9 +17,9 @@ any platform.
 Environment variables are read once when this module is imported. Boolean
 overrides accept "true", "1", or "yes", case-insensitively; any other supplied
 value selects False. NPU preferences can be overridden independently using
-GIGI_USE_NPU_TRANSCRIPTION, GIGI_USE_NPU_SPEAKER, and
-GIGI_USE_NPU_PRONUNCIATION. These flags express configuration preferences;
-they do not probe for an available RK3588 NPU or installed NPU runtime.
+GIGI_USE_NPU_SPEAKER and GIGI_USE_NPU_PRONUNCIATION. These flags express
+configuration preferences; they do not probe for an available RK3588 NPU or
+installed NPU runtime.
 
 Networking defaults can be overridden with ROBOT_IP, TCP_PORT, and
 RFCOMM_CHANNEL. Port and channel overrides must be integer strings. Remaining
@@ -77,11 +77,6 @@ else:
     IS_ROBOT = sys.platform.startswith("linux")
 
 # Orange Pi 5 Pro / RK3588 NPU preferences; these do not detect hardware.
-# Transcription acceleration defaults to enabled in robot mode.
-USE_NPU_TRANSCRIPTION: bool = os.environ.get(
-    "GIGI_USE_NPU_TRANSCRIPTION", str(IS_ROBOT)
-).lower() in ("true", "1", "yes")
-
 # Speaker-processing acceleration defaults to disabled on every platform.
 USE_NPU_SPEAKER: bool = os.environ.get(
     "GIGI_USE_NPU_SPEAKER", "false"

@@ -10,8 +10,9 @@ Architecture and dependencies:
     Hardware checks use the camera discovery helpers and the PCA9685 motor
     controller. Expression checks load gesture definitions, face-rendering
     support, and the speech engine. Perception checks initialize hearing and
-    the face database. Interaction checks initialize the LLM client and verify
-    that the faster-whisper STT dependency can be imported.
+    perception checks initialize hearing and the face database. Interaction
+    checks initialize the LLM client and verify that the Moonshine v2 STT
+    dependency can be imported.
 
     Dependencies are imported inside individual verifiers so importing this
     CLI module does not itself initialize hardware or require every optional
@@ -325,27 +326,17 @@ def test_llm() -> bool:
 
 
 def test_stt() -> bool:
-    """Verify that the faster-whisper model class can be imported.
+    """Verify that the Moonshine v2 STT backend can be imported.
 
     No model is instantiated or downloaded, and no transcription is attempted.
     This checks dependency availability rather than STT inference readiness.
-
-    Args:
-        None.
-
-    Returns:
-        bool: True if ``WhisperModel`` imports successfully; False if the
-        import raises an exception.
-
-    Raises:
-        No dependency exceptions intentionally propagate: import errors are
-        caught and printed.
     """
     print("\n--- [VERIFY] Speech-to-Text (STT) Subsystem ---")
     try:
-        from faster_whisper import WhisperModel
+        from gigi.perception.hearing import MoonshineTranscriber  # noqa: F401
+        import moonshine_voice  # noqa: F401
 
-        print("[PASS] faster_whisper module available.")
+        print("[PASS] moonshine_voice / MoonshineTranscriber available.")
         return True
     except Exception as e:
         print(f"[FAIL] Speech-to-Text dependency error: {e}")

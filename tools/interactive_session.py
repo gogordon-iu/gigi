@@ -5,7 +5,7 @@ Demonstrates:
 1. Gigi animated face display (Pygame/OpenCV window).
 2. Live camera feed with face tracking and landmark overlays.
 3. Speech synthesis (TTS) playing aloud through computer speakers.
-4. Voice activity detection (VAD) and ASR (Faster-Whisper) listening to the user.
+4. Voice activity detection (VAD) and ASR (Moonshine v2 English) listening to the user.
 5. Interactive conversational loop responding to the user's voice.
 """
 
@@ -29,8 +29,7 @@ if SRC_DIR not in sys.path:
 from gigi.core.config import ASSETS_DIR
 from gigi.expression.face_display import Face
 from gigi.expression.speech import Speech
-from gigi.perception.whisper_helper import clean_transcript
-from faster_whisper import WhisperModel
+from gigi.perception.hearing import MoonshineTranscriber, clean_transcript
 
 
 def find_best_input_device():
@@ -66,10 +65,10 @@ def run_interactive_session():
     print("[Step 3/4] Initializing Speech Engine (TTS)...")
     speech = Speech(activity="InteractiveDemo")
     
-    print("[Step 4/4] Initializing Faster-Whisper ASR Model...")
-    whisper_model = WhisperModel("base", device="cpu", compute_type="int8")
+    print("[Step 4/4] Initializing Moonshine v2 English ASR Model...")
+    stt_model = MoonshineTranscriber()
     mic_device_index = find_best_input_device()
-    print(f"[ASR] Whisper loaded. Using input audio device #{mic_device_index}.")
+    print(f"[ASR] Moonshine v2 loaded. Using input audio device #{mic_device_index}.")
 
     print("\n" + "=" * 65)
     print(">>> GIGI IS READY! DISPLAYING FACE AND STARTING INTERACTION <<<")
@@ -199,7 +198,7 @@ def run_interactive_session():
 
             # Clear listening icon
             face.feedback_state = None
-            print("\n[Gigi]: Finished recording. Processing speech with Faster-Whisper...")
+            print("\n[Gigi]: Finished recording. Processing speech with Moonshine v2...")
 
             # Convert to float32
             audio_data = np.frombuffer(b''.join(frames), dtype=np.int16).astype(np.float32) / 32768.0
@@ -207,8 +206,7 @@ def run_interactive_session():
             print(f"[Audio Info] Captured audio with RMS energy: {energy:.4f}")
 
             # Transcribe
-            segments, _ = whisper_model.transcribe(audio_data, language="en")
-            transcript = " ".join([clean_transcript(s.text) for s in segments]).strip()
+            transcript = clean_transcript(stt_model.transcribe(audio_data, language="en"))
 
             if transcript:
                 print("\n" + "=" * 50)
@@ -238,6 +236,7 @@ def run_interactive_session():
         if has_camera and cap:
             cap.release()
         face.stop_face()
+        stt_model.close()
         cv2.destroyAllWindows()
         print("[Demo] Clean exit complete.")
 

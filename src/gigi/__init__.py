@@ -6,7 +6,7 @@ Gigi is an expressive social robot platform designed for educational,
 interactive, and child-robot interaction (CRI/HRI) applications.
 """
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __author__ = "Gigi Robotics Team"
 
 # Lazy or direct package-level imports

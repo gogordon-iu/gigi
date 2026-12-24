@@ -752,10 +752,10 @@ def play_reading_fluency(
                     listen_start_word_idx = current_word_idx
                     listen_start_word_states = list(word_states)
 
-                    # Restrict Vosk to the active sentence, including original
-                    # and normalized spellings for punctuation/number variants.
+                    # Track active-sentence words during Moonshine v2 listening,
+                    # including normalized spellings for punctuation/number variants.
                     gigi.hearing.pronunciation_mode = True
-                    gigi.hearing.pronunciation_engine = 'vosk'
+                    gigi.hearing.pronunciation_engine = 'moonshine'
                     grammar_words = []
                     for w in active_words:
                         grammar_words.append(w)
@@ -1079,7 +1079,7 @@ def play_reading_fluency(
                             )
 
                         gigi.hearing.pronunciation_mode = True
-                        gigi.hearing.pronunciation_engine = 'vosk'
+                        gigi.hearing.pronunciation_engine = 'moonshine'
                         gigi.hearing.pronunciation_grammar = [selected_word, normalize_word_str(selected_word)]
 
                         review_prompts = [
@@ -1211,7 +1211,7 @@ def play_reading_fluency(
                                 time.sleep(0.5)
 
                         gigi.hearing.pronunciation_mode = False
-                        gigi.hearing.pronunciation_engine = 'vosk'
+                        gigi.hearing.pronunciation_engine = 'moonshine'
                     else:
                         if current_word_idx < len(active_words) and not all(s == 'correct' for s in word_states):
                             log_reading_event(f"[Sentence Loop] Partial reading detected ({current_word_idx}/{len(active_words)} words). Prompting to continue.")
@@ -1269,7 +1269,7 @@ def play_reading_fluency(
                     gigi.face.guidance = None
 
             gigi.hearing.pronunciation_mode = False
-            gigi.hearing.pronunciation_engine = 'vosk'
+            gigi.hearing.pronunciation_engine = 'moonshine'
         else:
             # Retain a short visual demonstration path when no microphone/ASR
             # subsystem is enabled; no reading verification occurs in this path.

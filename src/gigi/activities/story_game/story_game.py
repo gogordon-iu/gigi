@@ -17,10 +17,9 @@ Architecture:
     participants' turns for the language model.
 
 Dependencies and hardware:
-    OpenCV DNN and NumPy perform YOLOv11-nano ONNX inference on frames supplied
-    by the robot's vision service. The model is downloaded into the configured
-    resources directory if absent, requiring network access and write access.
-    Listening uses the robot's hearing service when enabled; otherwise input
+    Uses Gigi's unified Vision-Language Model (``conversation.get_vision_response``)
+    to identify any toy, prop, or object held up to the camera. Listening uses
+    the robot's hearing service (Moonshine v2) when enabled; otherwise input
     is read from the terminal. Generated dialogue is passed to the robot's
     speech/viseme renderer, optionally accompanied by movement and facial
     animation. Face sequences require both the configured ``HAS_FACE``
@@ -40,19 +39,14 @@ Example:
     robot with ``StoryGameActivity(robot=robot).start()``.
 """
 
-import os
-import sys
 import time
 import re
 import random
-import urllib.request
 from typing import Any
 
-import cv2
 import numpy as np
 
 from gigi.core.robot import GigiRobot as Character
-from gigi.core.config import IS_ROBOT, RESOURCES_DIR
 from gigi.core import config as robot_config
 from gigi.activities.base import BaseActivity
 
@@ -63,141 +57,121 @@ from gigi.activities.base import BaseActivity
 # the robot's face service remains the capability check.
 HAS_FACE: bool = getattr(robot_config, "HAS_FACE", True)
 
-# The ONNX model is shared through the framework's resource directory.
-YOLO_MODEL_PATH: str = str(RESOURCES_DIR / "yolo11n.onnx")
-
-# Selected COCO class IDs mapped to child-facing prop names. Other non-person
-# detections are intentionally permitted and described with the generic "toy".
-PROP_CLASSES: dict[int, str] = {
-    77: "teddy bear",
-    32: "ball",
-    73: "book",
-    39: "bottle",
-    41: "cup",
-    67: "phone",
-    24: "bag",
-    26: "handbag",
-    28: "box",
-    15: "toy cat",
-    16: "toy dog",
-    58: "plant",
-    29: "frisbee",
-    35: "skateboard",
-    76: "scissors",
-    79: "toothbrush",
-}
+_VLM_TIMEOUT_FALLBACKS = (
+    "that was great, thank you.",
+    "thank you for sharing your thoughts.",
+    "amazing discussions.",
+)
 
 
-# --- Model acquisition and object detection ---
+# --- VLM prop identification ---
 
-def download_model_if_needed() -> str:
-    """Ensure the YOLOv11-nano ONNX model exists locally.
+def capture_prop_frame(
+    vision: Any,
+    timeout: float = 12.0,
+    settle_delay: float = 2.0,
+) -> np.ndarray | None:
+    """Wait briefly for a child to hold up a prop and return a camera frame.
 
-    Existing files are reused without validation. If the model is absent, the
-    resource directory is created and the model is downloaded synchronously.
-
-    Returns:
-        str: Filesystem path to the existing or newly downloaded model.
-
-    Raises:
-        OSError: If directory creation, filesystem access, or downloading fails.
-        urllib.error.URLError: If the remote model cannot be retrieved.
-
-    Example:
-        >>> model_path = download_model_if_needed()
-        >>> net = cv2.dnn.readNetFromONNX(model_path)
+    Monitors ``vision.motion_score`` when available so capture happens once
+    the object stops moving, falling back to the latest frame after
+    ``settle_delay`` seconds.
     """
-    if not os.path.exists(YOLO_MODEL_PATH):
-        print(f"[Object Detection] Model not found. Downloading YOLOv11-nano ONNX model to {YOLO_MODEL_PATH} (approx. 22MB)...")
-        os.makedirs(RESOURCES_DIR, exist_ok=True)
-        url = "https://huggingface.co/aaurelions/yolo11n.onnx/resolve/main/yolo11n.onnx?download=true"
-        urllib.request.urlretrieve(url, YOLO_MODEL_PATH)
-        print("[Object Detection] Model downloaded successfully.")
-    else:
-        echo_path = YOLO_MODEL_PATH
-        print(f"[Object Detection] Model already exists at {YOLO_MODEL_PATH}")
-    return YOLO_MODEL_PATH
+    if vision is None:
+        return None
+
+    start = time.time()
+    seen_motion = False
+    stable_since: float | None = None
+    latest_frame: np.ndarray | None = None
+
+    while (time.time() - start) < max(0.1, float(timeout)):
+        elapsed = time.time() - start
+        frame = vision.get_latest_frame()
+        if frame is not None:
+            latest_frame = frame
+
+        motion_score = getattr(vision, "motion_score", None)
+        motion_thr = float(getattr(vision, "motion_threshold", 6.0) or 6.0)
+        if motion_score is not None:
+            try:
+                score = float(motion_score)
+            except (TypeError, ValueError):
+                score = 0.0
+            if score >= motion_thr:
+                seen_motion = True
+                stable_since = None
+            elif seen_motion:
+                if stable_since is None:
+                    stable_since = time.time()
+                elif (time.time() - stable_since) >= 0.5 and latest_frame is not None:
+                    return latest_frame
+
+        if elapsed >= settle_delay and latest_frame is not None and not seen_motion:
+            return latest_frame
+
+        time.sleep(0.15)
+
+    return latest_frame
 
 
-def run_object_detection(
-    net: Any,
+def identify_prop_with_vlm(
+    conversation: Any,
     frame: np.ndarray | None,
-) -> list[dict[str, Any]]:
-    """Infer object boxes and suppress overlapping detections.
+) -> str | None:
+    """Identify the object held in front of the camera using the unified VLM.
 
-    The expected YOLOv11 export contains 84 values per candidate: center
-    coordinates, width, height, and 80 COCO class scores. Images are resized
-    directly to 640 by 640 rather than letterboxed, so horizontal and vertical
-    coordinates are independently scaled back to the source image.
-
-    Args:
-        net: OpenCV DNN network loaded from the YOLOv11-nano ONNX model.
-        frame: OpenCV image array, normally in BGR order. ``None`` produces no
-            detections.
-
-    Returns:
-        list[dict[str, Any]]: Detections containing an integer ``class_id``,
-        float ``confidence``, and ``box`` as ``[x, y, width, height]`` in source
-        image pixels. Boxes are not clipped to the image boundaries.
-
-    Raises:
-        cv2.error: If preprocessing, inference, or suppression fails.
-        ValueError: If the frame or model output has an incompatible shape.
-        IndexError: If model output does not follow the expected layout.
+    Returns a short cleaned object name (1-3 words), or ``None`` if no frame
+    was supplied, no object was detected, or the VLM returned a fallback phrase.
     """
-    if frame is None:
-        return []
-    h, w = frame.shape[:2]
+    if conversation is None or frame is None:
+        return None
 
-    # Normalize byte-valued pixels and convert BGR to RGB for model input.
-    blob = cv2.dnn.blobFromImage(frame, 1/255.0, (640, 640), swapRB=True, crop=False)
-    net.setInput(blob)
-    outputs = net.forward()
+    get_vision = getattr(conversation, "get_vision_response", None)
+    if not callable(get_vision):
+        return None
 
-    # Remove the batch dimension, when present, and put candidates in rows.
-    output = outputs[0]
-    if len(output.shape) == 3:
-        output = output[0]  # shape: (84, 8400)
-    output = output.T      # shape: (8400, 84)
+    system_prompt = (
+        "You are Gigi's eyes. Identify the single main object held in front "
+        "of the camera in 1 to 3 simple words for a child."
+    )
+    user_prompt = (
+        "What toy, prop, or object is the person holding up to the camera? "
+        "Reply with ONLY the short 1-3 word object name (for example: teddy bear, "
+        "dinosaur, red car, storybook). If no object is being held up, reply ONLY with NONE."
+    )
 
-    boxes: list[list[int]] = []
-    confidences: list[float] = []
-    class_ids: list[int] = []
+    try:
+        raw = get_vision(frame, user_prompt=user_prompt, system_prompt=system_prompt)
+    except Exception as exc:
+        print(f"[Story Game] VLM prop identification error: {exc}")
+        return None
 
-    for row in output:
-        # This export supplies class scores directly, without a separate
-        # objectness score to multiply into the selected confidence.
-        classes_scores = row[4:]
-        class_id = np.argmax(classes_scores)
-        confidence = classes_scores[class_id]
+    cleaned = clean_response(raw)
+    if not cleaned:
+        return None
 
-        if confidence > 0.40:
-            cx, cy, box_w, box_h = row[0], row[1], row[2], row[3]
+    lower_check = cleaned.strip().lower()
+    if lower_check in _VLM_TIMEOUT_FALLBACKS:
+        return None
 
-            # Convert center-based model boxes into top-left pixel boxes.
-            x = int((cx - box_w/2) * w / 640.0)
-            y = int((cy - box_h/2) * h / 640.0)
-            bw = int(box_w * w / 640.0)
-            bh = int(box_h * h / 640.0)
+    # Strip surrounding quotes/punctuation and leading English articles.
+    normalized = cleaned.strip(" \t\r\n.,!?;:\"'`()[]{}")
+    normalized = re.sub(r"^(?:a|an|the)\s+", "", normalized, flags=re.IGNORECASE).strip()
+    if not normalized:
+        return None
 
-            boxes.append([x, y, bw, bh])
-            confidences.append(float(confidence))
-            class_ids.append(int(class_id))
+    no_obj_tokens = ("none", "nothing", "no object", "no toy", "no prop", "n/a", "unknown")
+    low_norm = normalized.lower()
+    if low_norm in no_obj_tokens or low_norm.startswith("no object") or low_norm.startswith("nothing"):
+        return None
 
-    # Suppression is class-agnostic: overlapping candidates compete even
-    # when they predict different classes. Preserve the existing thresholds.
-    indices = cv2.dnn.NMSBoxes(boxes, confidences, 0.40, 0.45)
+    # Cap at 4 words in case the small VLM adds brief extra trailing text.
+    words = normalized.split()
+    if len(words) > 4:
+        normalized = " ".join(words[:4])
 
-    detected: list[dict[str, Any]] = []
-    if len(indices) > 0:
-        for idx in indices.flatten():
-            detected.append({
-                "class_id": class_ids[idx],
-                "confidence": confidences[idx],
-                "box": boxes[idx],
-            })
-
-    return detected
+    return normalized
 
 
 # --- Dialogue input and response normalization ---
@@ -320,21 +294,6 @@ def play_story_game(gigi_instance: Character | None = None) -> None:
     print("             GIGI Story Quest Game Demo             ")
     print("====================================================")
 
-    # State: initialize model before starting robot services.
-    try:
-        download_model_if_needed()
-    except Exception as e:
-        print(f"[Story Game] Error downloading model: {e}")
-        return
-
-    print("[Story Game] Initializing model...")
-    try:
-        net = cv2.dnn.readNetFromONNX(YOLO_MODEL_PATH)
-        print("[Story Game] Model loaded successfully.")
-    except Exception as e:
-        print(f"[Story Game] Error loading YOLO model: {e}")
-        return
-
     # Instance injection avoids creating a second robot in framework use.
     if gigi_instance is not None:
         gigi = gigi_instance
@@ -361,26 +320,27 @@ def play_story_game(gigi_instance: Character | None = None) -> None:
             movement_data='open_arms'
         )
 
-        # State: discover a prop, selecting the strongest non-person detection.
+        # State: discover a prop using Gigi's unified VLM.
         detected_prop: str | None = None
-        start_time = time.time()
-        print("[Story Game] Looking for prop in camera feed (30s timeout)...")
-
-        while time.time() - start_time < 30.0:
-            if gigi.vision:
-                frame = gigi.vision.get_latest_frame()
-                if frame is not None:
-                    detections = run_object_detection(net, frame)
-                    # COCO class 0 is a person, not a story prop.
-                    props = [d for d in detections if d["class_id"] != 0]
-
-                    if props:
-                        best_prop = max(props, key=lambda x: x["confidence"])
-                        class_id = best_prop["class_id"]
-                        detected_prop = PROP_CLASSES.get(class_id, "toy")
-                        print(f"[Story Game] Detected: {detected_prop} (class {class_id}) with confidence {best_prop['confidence']:.2f}")
-                        break
-            time.sleep(0.3)
+        if gigi.vision and gigi.conversation:
+            start_time = time.time()
+            print("[Story Game] Looking for prop with VLM (up to 3 snapshots within 20s)...")
+            for attempt in range(1, 4):
+                remaining = 20.0 - (time.time() - start_time)
+                if remaining <= 0.5:
+                    break
+                frame = capture_prop_frame(
+                    gigi.vision,
+                    timeout=min(remaining, 7.0),
+                    settle_delay=2.0 if attempt == 1 else 1.5,
+                )
+                if frame is None:
+                    continue
+                detected_prop = identify_prop_with_vlm(gigi.conversation, frame)
+                if detected_prop:
+                    print(f"[Story Game] VLM detected prop on attempt {attempt}: '{detected_prop}'")
+                    break
+                time.sleep(0.5)
 
         # State: confirm the visual guess or ask for a manually named prop.
         if detected_prop:

@@ -318,18 +318,18 @@ echo "[*] Starting Bluetooth listener..."
 LISTENER_PID=$!
 echo "    -> Listener PID: $LISTENER_PID. Log: $LOG_DIR/bt_listener.log"
 
-# Set frequencies and start optional LLM server
-FREQ_SCRIPT="$BASE_DIR/Resources/rknn-llm/examples/rkllm_server_demo/rkllm_server/fix_freq_rk3588.sh"
-if [ -f "$FREQ_SCRIPT" ]; then
-  echo "[*] Setting NPU/CPU frequencies..."
-  bash "$FREQ_SCRIPT" || true
-fi
+# Power-safe dynamic CPU frequency scaling (avoids 5V brownouts on battery/servo spikes).
+echo "[*] Applying power-safe dynamic CPU governor (schedutil/ondemand)..."
+for GOV_FILE in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+  [ -w "$GOV_FILE" ] || continue
+  echo schedutil > "$GOV_FILE" 2>/dev/null || echo ondemand > "$GOV_FILE" 2>/dev/null || true
+done
 
-LLM_SCRIPT="$BASE_DIR/llm_server.sh"
-if [ -f "$LLM_SCRIPT" ]; then
-  echo "[*] Starting NPU LLM server..."
-  nohup bash "$LLM_SCRIPT" > "$LOG_DIR/llm_server.log" 2>&1 &
-  echo "    -> LLM server started. Log: $LOG_DIR/llm_server.log"
+VLM_LLM_SCRIPT="$BASE_DIR/Setup/rkllm_vlm_server/llm_server.sh"
+if [ -f "$VLM_LLM_SCRIPT" ] && [ -f "$BASE_DIR/Setup/rkllm_vlm_server/build/libgigi_vlm.so" ]; then
+  echo "[*] Starting unified RK3588 VLM/LLM server (Qwen3.5-0.8B)..."
+  nohup bash "$VLM_LLM_SCRIPT" > "$LOG_DIR/llm_server.log" 2>&1 &
+  echo "    -> VLM/LLM server started. Log: $LOG_DIR/llm_server.log"
 fi
 
 if hciconfig hci0 2>/dev/null | grep -q UP; then

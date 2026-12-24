@@ -623,9 +623,8 @@ def play_mastermind(gigi_instance: Any = None) -> None:
                     if getattr(gigi, "face", None):
                         gigi.face.overlay_text = None
 
-                    # Restrict Vosk recognition during guesses to spoken digit
-                    # sequences plus controls. All 10,000 combinations remain
-                    # allowed, including repeated-digit guesses.
+                    # Hint expected spoken digit sequences plus control phrases
+                    # while keeping Moonshine v2 English recognition active.
                     if gigi.hearing:
                         import itertools
                         digits_list = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]

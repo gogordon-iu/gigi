@@ -3,11 +3,11 @@
 This module connects the robot framework to one of two HTTP language-model
 backends, selected by :data:`gigi.core.config.IS_ROBOT`:
 
-* On the Orange Pi RK3588 robot, requests go to the local RKLLM NPU service at
-  ``http://localhost:8080/rkllm_chat`` using the ``qwen`` model.
+* On the Orange Pi RK3588 robot, requests go to the local RKLLM+RKNN VLM/LLM
+  service at ``http://localhost:8080/rkllm_chat`` using ``qwen3.5-0.8b``.
 * On PC/Mac development machines, requests go to Ollama's OpenAI-compatible
   endpoint at ``http://localhost:11434/v1/chat/completions`` using
-  ``llama3.2:1b-instruct-q4_K_M``.
+  ``qwen3.5:0.8b``.
 
 Both services must support the chat-completion payload used here. Streaming
 additionally requires OpenAI-style ``choices`` containing ``delta.content`` or
@@ -48,7 +48,9 @@ Notes:
     an instance across threads.
 """
 
+import base64
 import json
+import os
 import requests
 import threading
 import random
@@ -69,12 +71,12 @@ LLM_TIMEOUT = 120
 # Response sanitization and sentence extraction
 # ------------------------------------------------------------------
 def clean_response(text: str) -> str:
-    """Remove role echoes and hallucinated speaker turns from model output.
+    """Remove thinking blocks, role echoes, and hallucinated turns from output.
 
-    A leading robot/assistant/student/Gigi label is stripped. A subsequent
-    newline followed by a recognized speaker label ends the response, preventing
-    the model's invented next dialogue turn from being spoken. Ordinary sentence
-    boundaries are not truncated.
+    Any ``<think>...</think>`` reasoning blocks emitted by Qwen3/3.5 models are
+    stripped first so internal reasoning is never spoken aloud. A leading
+    robot/assistant/student/Gigi label is then stripped, and a subsequent
+    newline followed by a recognized speaker label ends the response.
 
     Args:
         text: Raw model response.
@@ -88,11 +90,15 @@ def clean_response(text: str) -> str:
             expression operations.
 
     Example:
-        >>> clean_response("Assistant: Hello!\\nStudent: Hi.")
+        >>> clean_response("<think>Plan.</think>Assistant: Hello!\\nStudent: Hi.")
         'Hello!'
     """
     if not text:
         return text
+
+    # Strip Qwen3/3.5 reasoning blocks before role cleanup so TTS never reads them.
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r"<think>.*$", "", text, flags=re.DOTALL | re.IGNORECASE)
 
     # Remove only a leading role echo, not labels embedded in normal prose.
     text = re.sub(
@@ -109,6 +115,31 @@ def clean_response(text: str) -> str:
         flags=re.IGNORECASE,
     )[0]
     return text.strip() or "That sounds really interesting — tell me more!"
+
+
+def encode_frame_to_base64(
+    frame: Any, max_dim: int = 448, jpeg_quality: int = 85
+) -> str:
+    """Resize a BGR camera frame and encode it as a base64 JPEG string."""
+    import cv2
+    import numpy as np
+
+    if frame is None or not isinstance(frame, np.ndarray) or frame.size == 0:
+        raise ValueError("frame must be a non-empty numpy image array.")
+
+    img = frame
+    h, w = img.shape[:2]
+    if max_dim > 0 and max(h, w) > max_dim:
+        scale = float(max_dim) / float(max(h, w))
+        new_w = max(1, int(round(w * scale)))
+        new_h = max(1, int(round(h * scale)))
+        img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
+
+    quality = max(10, min(100, int(jpeg_quality)))
+    ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        raise RuntimeError("Failed to JPEG-encode camera frame for VLM.")
+    return base64.b64encode(buf.tobytes()).decode("ascii")
 
 
 def _first_sentence(text: str) -> str:
@@ -219,13 +250,13 @@ class Conversation:
         # Keep endpoint and model selection centralized so all request paths
         # share the same robot/development configuration.
         if IS_ROBOT:
-            self.ollama_url = "http://localhost:8080/rkllm_chat"
-            self.ollama_model = "qwen"
-            self.fast_model = "qwen"
+            self.ollama_url = os.getenv("GIGI_LLM_URL", "http://localhost:8080/rkllm_chat")
+            self.ollama_model = os.getenv("GIGI_LLM_MODEL", "qwen3.5-0.8b")
+            self.fast_model = self.ollama_model
         else:
-            self.ollama_url = "http://localhost:11434/v1/chat/completions"
-            self.ollama_model = "llama3.2:1b-instruct-q4_K_M"
-            self.fast_model = "llama3.2:1b-instruct-q4_K_M"
+            self.ollama_url = os.getenv("OLLAMA_URL", "http://localhost:11434/v1/chat/completions")
+            self.ollama_model = os.getenv("OLLAMA_MODEL", "qwen3.5:0.8b")
+            self.fast_model = self.ollama_model
 
         self.conversation_history: list[dict[str, Any]] = []
 
@@ -753,6 +784,37 @@ class Conversation:
         # method does not truncate to the first sentence.
         result = clean_response(raw)
         print(f"[Gigi] Gigi: {result}")
+        return result
+
+    def get_vision_response(
+        self,
+        frame: Any,
+        user_prompt: str,
+        system_prompt: str | None = None,
+        max_dim: int = 448,
+        raise_on_error: bool = False,
+    ) -> str:
+        """Send an image frame + prompt to the unified VLM/LLM endpoint."""
+        b64 = encode_frame_to_base64(frame, max_dim=max_dim)
+        sys_prompt = system_prompt or (
+            "You are Gigi's eyes. Describe clearly and briefly for a child in English."
+        )
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": sys_prompt},
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                    },
+                    {"type": "text", "text": user_prompt},
+                ],
+            },
+        ]
+        raw = self._call_npu(messages, raise_on_error=raise_on_error)
+        result = clean_response(raw)
+        print(f"[Gigi Vision] Gigi: {result}")
         return result
 
     def chat(

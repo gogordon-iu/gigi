@@ -1,49 +1,8 @@
 """Speech synthesis, audio caching, and synchronized playback for the Gigi robot.
 
-This module connects the robot's expression layer to text-to-speech (TTS)
-models, persistent WAV recordings, amplitude envelopes, and audio hardware.
-Activities have separate speech directories and share a JSON index mapping
-recorded files to the text or source filenames from which they were created.
-
-Supported TTS backends:
-    * Nix: local inference using models under ``RESOURCES_DIR/nix/models`` and
-      eSpeak NG phonemization. This is the default on non-Windows platforms.
-    * Silero: models loaded through ``torch.hub``. This is the Windows default;
-      single-language model loading is disabled when ``IS_ROBOT`` is true.
-      The legacy multilingual paths also use Silero.
-
-Supported playback backends:
-    * pygame: SDL mixer playback, with several sample-rate/channel
-      configurations attempted to accommodate HDMI/DP SPDIF hardware.
-    * sounddevice: PortAudio playback, discovering an output device and
-      resampling to its advertised native sample rate.
-
-Dependencies include NumPy, soundfile/libsndfile, the selected playback
-backend, and the selected TTS backend. SciPy is optional: audio resampling
-prefers its polyphase FIR implementation and falls back to NumPy linear
-interpolation when SciPy is unavailable or conversion fails. The optional
-ffmpeg-python package and an FFmpeg executable enable child-voice pitch
-modulation through ``save_audio_file``.
-
-Importing this module configures backend environment variables and imports
-the selected TTS implementation. Constructing ``Speech`` initializes audio
-hardware, loads models, and may create asset directories or a recording index.
-On non-Windows systems, the pygame configuration defaults to ALSA device
-``hw:1,0``; existing ``SDL_AUDIODRIVER`` and ``AUDIODEV`` settings are respected.
-If pygame or its mixer is unavailable, mixer initialization logs a warning and
-returns without initializing hardware, allowing host development and simulation
-to continue. Playback still requires an available playback backend. If PyTorch
-or its hub API is unavailable, Silero model loading is skipped with a warning;
-this permits initialization but does not provide a replacement TTS model.
-
-Amplitude envelopes summarize short windows of audio for coordinating other
-robot expressions with speech. Playback can run in caller-managed threads and
-accepts cooperative cancellation events. pygame playback is serialized per
-``Speech`` instance; recording dictionaries and model inference are not
-otherwise protected against concurrent modification.
-
-The public names and backend-selection constants are retained for existing
-robot-framework callers, including the historical ``lanugage_speakers`` name.
+Uses **KittenTTS** (``kitten-tts-nano-0.8-int8``) offline via ONNX Runtime
+(24 kHz mono English) with bundled eSpeak-NG phonemization (``espeakng_loader``).
+No PyTorch, Nix-TTS, Silero, or multilingual models are used.
 """
 
 from __future__ import annotations
@@ -272,53 +231,188 @@ elif SOUND_OPTION == "sounddevice":
 
 # --- TTS backend configuration -----------------------------------------------
 
-TTS_MODEL = "nix"   # "nix" | "silero"
+class KittenTTSWrapper:
+    """Self-contained offline KittenTTS ONNX wrapper (24 kHz, English-only).
 
-# The legacy multilingual paths also reference torch when Nix is selected.
-# Keep an explicit unavailable sentinel without importing an unused backend.
-torch: Any = None
+    Runs directly on ``onnxruntime`` + ``phonemizer`` + ``espeakng_loader``
+    without pulling heavy optional packages (``torch``, ``spacy``, ``misaki``)
+    and without making runtime Hugging Face network calls.
+    """
 
-IS_WINDOWS = platform.system() == "Windows"
-if IS_WINDOWS:
-    ESPEAK_PATH = r"C:/Program Files/eSpeak NG/espeak-ng.exe"
-    ESPEAK_LIBRARY = r"C:/Program Files/eSpeak NG/libespeak-ng.dll"
-    TTS_MODEL = "silero"
-else:
-    ESPEAK_PATH = "/usr/bin/espeak-ng"
-    ESPEAK_LIBRARY = None
+    SAMPLE_RATE: int = 24000
 
-if TTS_MODEL == "nix":
-    from gigi.core.config import RESOURCES_DIR
+    # Exact symbol layout matching KittenTTS 0.8 ONNX embedding table indices
+    # (note duplicate quote/apostrophe entries preserve trained IDs: '"'->15, "'"->176).
+    _SYMBOLS: str = (
+        '$;:,.!?\xa1\xbf\u2014\u2026"\xab\xbb"" '
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+        '\u0251\u0250\u0252\xe6\u0253\u0299\u03b2\u0254\u0255\xe7\u0257\u0256'
+        '\xf0\u02a4\u0259\u0258\u025a\u025b\u025c\u025d\u025e\u025f\u0284\u0261'
+        '\u0260\u0262\u029b\u0266\u0267\u0127\u0265\u029c\u0268\u026a\u029d\u026d'
+        '\u026c\u026b\u026e\u029f\u0271\u026f\u0270\u014b\u0273\u0272\u0274\xf8'
+        '\u0275\u0278\u03b8\u0153\u0276\u0298\u0279\u027a\u027e\u027b\u0280\u0281'
+        '\u027d\u0282\u0283\u0288\u02a7\u0289\u028a\u028b\u2c71\u028c\u0263\u0264'
+        '\u028d\u03c7\u028e\u028f\u0291\u0290\u0292\u0294\u02a1\u0295\u02a2\u01c0'
+        '\u01c1\u01c2\u01c3\u02c8\u02cc\u02d0\u02d1\u02bc\u02b4\u02b0\u02b1\u02b2'
+        '\u02b7\u02e0\u02e4\u02de\u2193\u2191\u2192\u2197\u2198\'\u0329\'\u1d7b'
+    )
 
-    _resources_dir = str(RESOURCES_DIR)
-    if _resources_dir not in sys.path:
-        sys.path.insert(0, _resources_dir)
+    def __init__(
+        self,
+        model_dir: str | os.PathLike[str] | None = None,
+        intra_op_threads: int | None = None,
+    ) -> None:
+        import re as _re
+        import onnxruntime as ort
+        import espeakng_loader
+        from phonemizer.backend import EspeakBackend
+        from phonemizer.backend.espeak.wrapper import EspeakWrapper
+        from gigi.core.config import RESOURCES_DIR
 
-    if IS_WINDOWS:
-        os.environ['PHONEMIZER_ESPEAK_LIBRARY'] = ESPEAK_LIBRARY
-    os.environ['PHONEMIZER_ESPEAK_PATH'] = ESPEAK_PATH
+        self._re = _re
+        if model_dir is None:
+            env_dir = os.environ.get("GIGI_KITTENTTS_DIR")
+            model_dir = env_dir if env_dir else (RESOURCES_DIR / "kittentts" / "kitten-tts-nano-0.8-int8")
+        self.model_dir = str(model_dir)
 
-    from nix.models.TTS import NixTTSInference
-    from nix.tokenizers.tokenizer_en import NixTokenizerEN
+        cfg_path = os.path.join(self.model_dir, "config.json")
+        if not os.path.isfile(cfg_path):
+            raise FileNotFoundError(f"KittenTTS config.json not found in {self.model_dir}")
 
-    TTS_SAMPLE_RATE = 22050
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            self.config = json.load(f)
 
-elif TTS_MODEL == "silero":
+        model_path = os.path.join(self.model_dir, self.config["model_file"])
+        voices_path = os.path.join(self.model_dir, self.config["voices"])
+        if not os.path.isfile(model_path) or not os.path.isfile(voices_path):
+            raise FileNotFoundError(f"KittenTTS weights missing in {self.model_dir}")
+
+        self.voices = np.load(voices_path)
+        self.voice_aliases: dict[str, str] = dict(self.config.get("voice_aliases", {}))
+        self.speed_priors: dict[str, float] = dict(self.config.get("speed_priors", {}))
+        self.available_voices: list[str] = list(self.voices.files)
+        self.word_index: dict[str, int] = {ch: idx for idx, ch in enumerate(self._SYMBOLS)}
+
+        # Configure bundled eSpeak-NG shared library & data for offline phonemization.
+        EspeakWrapper.set_library(espeakng_loader.get_library_path())
+        data_path = espeakng_loader.get_data_path()
+        os.environ["ESPEAK_DATA_PATH"] = data_path
+        if hasattr(EspeakWrapper, "set_data_path"):
+            EspeakWrapper.set_data_path(data_path)
+
+        self.phonemizer = EspeakBackend(
+            language="en-us", preserve_punctuation=True, with_stress=True
+        )
+
+        # Pin to the 4 Cortex-A76 performance cores on Orange Pi 5 Pro (RK3588).
+        sess_opts = ort.SessionOptions()
+        threads = intra_op_threads if intra_op_threads is not None else (4 if IS_ROBOT else 0)
+        if threads > 0:
+            sess_opts.intra_op_num_threads = int(threads)
+            sess_opts.inter_op_num_threads = 1
+        self.session = ort.InferenceSession(
+            model_path, sess_options=sess_opts, providers=["CPUExecutionProvider"]
+        )
+
+    def _chunk_text(self, text: str, max_len: int = 400) -> list[str]:
+        def _ensure_punct(s: str) -> str:
+            s = s.strip()
+            if not s:
+                return s
+            return s if s[-1] in ".!?,;:" else (s + ",")
+
+        chunks: list[str] = []
+        for sentence in self._re.split(r"[.!?]+", text):
+            sentence = sentence.strip()
+            if not sentence:
+                continue
+            if len(sentence) <= max_len:
+                chunks.append(_ensure_punct(sentence))
+            else:
+                temp = ""
+                for word in sentence.split():
+                    if len(temp) + len(word) + 1 <= max_len:
+                        temp = f"{temp} {word}" if temp else word
+                    else:
+                        if temp:
+                            chunks.append(_ensure_punct(temp))
+                        temp = word
+                if temp:
+                    chunks.append(_ensure_punct(temp))
+        return chunks
+
+    def _synthesize_chunk(self, text: str, voice_key: str, speed: float) -> np.ndarray:
+        phonemes_list = self.phonemizer.phonemize([text])
+        phonemes = " ".join(self._re.findall(r"\w+|[^\w\s]", phonemes_list[0]))
+        tokens = [self.word_index[c] for c in phonemes if c in self.word_index]
+        tokens = [0] + tokens + [10, 0]
+
+        voice_bank = self.voices[voice_key]
+        ref_id = min(len(text), voice_bank.shape[0] - 1)
+        ref_s = voice_bank[ref_id:ref_id + 1]
+
+        outputs = self.session.run(
+            None,
+            {
+                "input_ids": np.array([tokens], dtype=np.int64),
+                "style": ref_s,
+                "speed": np.array([speed], dtype=np.float32),
+            },
+        )
+        audio = np.asarray(outputs[0], dtype=np.float32).flatten()
+        # Trim the trailing padding emitted by the StyleTTS2/ISTFTNet ONNX graph.
+        if audio.size > 5000:
+            audio = audio[:-5000]
+        return audio
+
+    def synthesize(self, text: str, voice: str = "Bella", speed: float = 1.0) -> np.ndarray:
+        """Synthesize English text into a 1D float32 mono waveform at 24 kHz."""
+        if not text or not str(text).strip():
+            return np.zeros(0, dtype=np.float32)
+
+        voice_key = self.voice_aliases.get(voice, voice)
+        if voice_key not in self.available_voices:
+            voice_key = self.voice_aliases.get("Bella", self.available_voices[0])
+
+        effective_speed = float(speed) * float(self.speed_priors.get(voice_key, 1.0))
+        chunks = self._chunk_text(str(text))
+        if not chunks:
+            return np.zeros(0, dtype=np.float32)
+
+        parts = [self._synthesize_chunk(chunk, voice_key, effective_speed) for chunk in chunks]
+        return np.concatenate(parts, axis=-1).astype(np.float32)
+
+
+def _kittentts_ready() -> bool:
+    """Return True if local KittenTTS weights and minimal runtime deps exist."""
     try:
-        import torch
-    except ImportError:
-        torch = None
-    TTS_SAMPLE_RATE = 48000
+        import onnxruntime  # noqa: F401
+        import espeakng_loader  # noqa: F401
+        from phonemizer.backend import EspeakBackend  # noqa: F401
+        from gigi.core.config import RESOURCES_DIR
 
+        env_dir = os.environ.get("GIGI_KITTENTTS_DIR")
+        model_dir = env_dir if env_dir else str(RESOURCES_DIR / "kittentts" / "kitten-tts-nano-0.8-int8")
+        return (
+            os.path.isfile(os.path.join(model_dir, "config.json"))
+            and os.path.isfile(os.path.join(model_dir, "voices.npz"))
+        )
+    except Exception:
+        return False
+
+
+# English-only KittenTTS configuration (24 kHz ONNX, zero PyTorch).
+TTS_MODEL = "kitten"
+TTS_SAMPLE_RATE = KittenTTSWrapper.SAMPLE_RATE
 
 # Preserve this public mapping's historical spelling for external callers.
 lanugage_speakers = {
-    'en': ('v3_en', {'female': 'en_0', 'male': 'en_1'}, TTS_SAMPLE_RATE),
-    'es': ('v3_es', 'es_1', TTS_SAMPLE_RATE),
-    'multi': ('multi_v2', 'lj', 8000),
+    'en': (
+        'kitten_nano_0.8_int8',
+        {'female': os.environ.get("GIGI_TTS_VOICE", "Bella"), 'male': 'Jasper'},
+        TTS_SAMPLE_RATE,
+    ),
 }
-
-MULTI = False
 
 
 # --- Speech service ----------------------------------------------------------
@@ -333,9 +427,8 @@ class Speech:
     contain ``data``, ``samplerate``, and ``envelope``.
 
     Args:
-        languages: Language key or list of keys in ``lanugage_speakers``.
-            Single-language Nix inference is the default. Multiple-language
-            configuration follows the legacy Silero paths.
+        languages: Retained compatibility argument (English-only KittenTTS is
+            always used).
         activity: Optional activity name used to select the recording folder.
         child: Whether ``save_audio_file`` should attempt child-voice pitch
             conversion with FFmpeg.
@@ -397,13 +490,8 @@ class Speech:
 
         Notes:
             Missing or unreadable JSON is treated as an empty recording
-            index. Existing model-loading conditions are retained, including
-            the ``IS_ROBOT`` guard for single-language Silero. Unavailable
-            pygame dependencies are tolerated during mixer setup; this does
-            not provide a fallback playback implementation. Missing PyTorch
-            or its hub API also skips Silero loading with a warning, leaving
-            ``model`` as ``None`` and multilingual model lists empty.
-            Synthesis still requires a loaded model.
+            index. If KittenTTS weights or dependencies are unavailable,
+            ``self.model`` is left as ``None`` with a warning.
         """
         self.activity = activity
         self.verbose = verbose
@@ -437,89 +525,21 @@ class Speech:
             speaker_device, self.device_samplerate = self.get_usb_speaker()
             sd.default.device = (None, speaker_device)
 
-        self.languages: list[str] = []
-        if isinstance(languages, str):
-            self.languages.append(languages)
-        elif isinstance(languages, list):
-            self.languages = languages
+        self.languages: list[str] = ["en"]
 
-        if len(self.languages) == 1:
-            # PyTorch is optional at import time. Check its hub API before
-            # dereferencing it so prerecorded playback can still initialize.
-            if (
-                TTS_MODEL == "silero"
-                and not IS_ROBOT
-                and torch is not None
-                and hasattr(torch, 'hub')
-            ):
-                self.model, example_text = torch.hub.load(
-                    repo_or_dir='snakers4/silero-models',
-                    model='silero_tts',
-                    language=self.languages[0],
-                    speaker=lanugage_speakers[self.languages[0]][0])
-            elif TTS_MODEL == "nix":
-                from gigi.core.config import RESOURCES_DIR
-
-                _model_dir = str(RESOURCES_DIR / 'nix' / 'models')
-                self.model = NixTTSInference(model_dir=_model_dir)
-            else:
-                self.model = None
-                logging.getLogger(__name__).warning(
-                    "Skipping TTS model loading: single-language Silero is "
-                    "disabled on the robot or PyTorch/torch.hub is unavailable. "
-                    "Speech synthesis requires a loaded model."
-                )
-
-            lang_entry = lanugage_speakers[self.languages[0]][1]
-            if isinstance(lang_entry, dict):
-                self.speaker = lang_entry.get(self.gender, next(iter(lang_entry.values())))
-            else:
-                self.speaker = lang_entry
-            self.wav_sr = lanugage_speakers[self.languages[0]][2]
-
+        if _kittentts_ready():
+            self.model: KittenTTSWrapper | None = KittenTTSWrapper()
         else:
-            if MULTI:
-                if torch is not None and hasattr(torch, 'hub'):
-                    self.model, _ = torch.hub.load(
-                        'snakers4/silero-models', 'silero_tts',
-                        language='multi',
-                        speaker=lanugage_speakers['multi'][0])
-                else:
-                    self.model = None
-                    logging.getLogger(__name__).warning(
-                        "PyTorch or torch.hub is unavailable; skipping "
-                        "multilingual Silero model loading. Speech synthesis "
-                        "requires a loaded model."
-                    )
-                self.speaker = lanugage_speakers['multi'][1]
-                self.wav_sr = lanugage_speakers['multi'][2]
-            else:
-                self.models: list[Any] = []
-                self.speakers: list[str] = []
-                self.wav_sr = self.speaker_sample_rate
-                if torch is not None and hasattr(torch, 'hub'):
-                    for lang in self.languages:
-                        model, _ = torch.hub.load(
-                            repo_or_dir='snakers4/silero-models',
-                            model='silero_tts',
-                            language=lang,
-                            speaker=lanugage_speakers[lang][0])
-                        self.models.append(model)
-                        lang_entry = lanugage_speakers[lang][1]
-                        if isinstance(lang_entry, dict):
-                            speaker = lang_entry.get(self.gender, next(iter(lang_entry.values())))
-                        else:
-                            speaker = lang_entry
-                        self.speakers.append(speaker)
-                else:
-                    # Keep the collection attributes defined even when the
-                    # optional inference dependency cannot load any models.
-                    self.model = None
-                    logging.getLogger(__name__).warning(
-                        "PyTorch or torch.hub is unavailable; skipping "
-                        "per-language Silero model loading. Speech synthesis "
-                        "requires loaded models."
-                    )
+            self.model = None
+            logging.getLogger(__name__).warning(
+                "KittenTTS weights or dependencies unavailable under "
+                "Resources/kittentts/kitten-tts-nano-0.8-int8. "
+                "Speech synthesis requires staged KittenTTS assets."
+            )
+
+        lang_entry = lanugage_speakers["en"][1]
+        self.speaker = lang_entry.get(self.gender, next(iter(lang_entry.values())))
+        self.wav_sr = lanugage_speakers["en"][2]
 
     def _init_pygame_mixer(self) -> None:
         """Initialize pygame using HDMI/DP SPDIF-compatible configurations.
@@ -731,13 +751,7 @@ class Speech:
     def generate_speech_text(
         self, text: str | None = None, file: str | None = None
     ) -> str:
-        """Synthesize text, write its WAV, and cache playback data and envelope.
-
-        Nix tokenizes a one-item text batch and vocalizes it as float32 mono
-        audio. Silero produces a tensor converted to NumPy. The legacy
-        non-``MULTI`` multilingual path splits text on ``#`` and alternates
-        between models zero and one, using low-pitch SSML with fast/slow
-        prosody. Empty segments are skipped.
+        """Synthesize English text with KittenTTS, write WAV, and cache envelope.
 
         Args:
             text: Text accepted by the configured model. Supply meaningful,
@@ -759,45 +773,13 @@ class Speech:
             speaker rate before writing.
         """
         print("Generating speech ... ", text)
-
-        if len(self.languages) == 1:
-            if TTS_MODEL == "nix":
-                c, c_length, _ = self.model.tokenizer([text])
-                wav = self.model.vocalize(c, c_length)[0, 0].astype(np.float32)
-            elif TTS_MODEL == "silero" and not IS_ROBOT:
-                audio = self.model.apply_tts(
-                    text=text, speaker=self.speaker, sample_rate=self.wav_sr)
-                wav = audio.numpy()
-        else:
-            if MULTI:
-                audio = self.model.apply_tts(
-                    texts=[text], speakers=[self.speaker], sample_rate=self.wav_sr)[0]
-                wav = audio.numpy()
-            else:
-                text_parts = text.split("#")
-                num_parts = 0
-                for i, part in enumerate(text_parts):
-                    if len(part) == 0:
-                        continue
-                    # Alternation follows original segment positions, including
-                    # empty segments, rather than the count of spoken parts.
-                    part_lang = i % 2
-                    rate = "slow" if part_lang == 1 else "fast"
-                    ssml = (f'<speak><prosody pitch="low">'
-                            f'<prosody rate="{rate}"> {part}</prosody>'
-                            f'</prosody></speak>')
-                    try:
-                        audio_part = self.models[part_lang].apply_tts(
-                            ssml_text=ssml, speaker=self.speakers[part_lang],
-                            sample_rate=self.wav_sr)
-                    except Exception:
-                        audio_part = self.models[part_lang].apply_tts(
-                            ssml_text=ssml, speaker=self.speakers[part_lang],
-                            sample_rate=TTS_SAMPLE_RATE)
-
-                    audio = audio_part if num_parts == 0 else torch.cat((audio, audio_part), dim=0)
-                    num_parts += 1
-                wav = audio.numpy()
+        if self.model is None:
+            raise RuntimeError(
+                "KittenTTS model is not loaded. Ensure weights are staged under "
+                "Resources/kittentts/kitten-tts-nano-0.8-int8."
+            )
+        speed = float(os.environ.get("GIGI_TTS_SPEED", "1.0"))
+        wav = self.model.synthesize(text=text, voice=self.speaker, speed=speed)
 
         # Duplicate mono synthesis into stereo for the pygame output path.
         stereo_audio = np.column_stack((wav, wav))

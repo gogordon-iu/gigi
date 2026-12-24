@@ -25,13 +25,13 @@ Examples:
 
     Select a different endpoint and model::
 
-        python verify_llm.py --url http://localhost:11434/api/chat --model qwen2.5:0.5b
+        python verify_llm.py --url http://localhost:11434/api/chat --model qwen3.5:0.8b
 
     Call the diagnostic from Python::
 
         success = test_ollama(
             "http://localhost:11434/api/chat",
-            "qwen2.5:0.5b",
+            "qwen3.5:0.8b",
             "Hi, my name is David",
         )
 """
@@ -47,7 +47,7 @@ import requests
 # Keep the original defaults available at module scope for existing consumers.
 url: str = "http://localhost:11434/api/chat"
 payload: dict[str, object] = {
-    "model": "hf.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M",
+    "model": "qwen3.5:0.8b",
     "messages": [
         {
             "role": "system",
@@ -95,7 +95,7 @@ def test_ollama(url: str, model: str, prompt: str) -> bool:
     Examples:
         >>> success = test_ollama(
         ...     "http://localhost:11434/api/chat",
-        ...     "qwen2.5:0.5b",
+        ...     "qwen3.5:0.8b",
         ...     "Hi, my name is David",
         ... )  # Requires a running Ollama server.
     """
@@ -177,7 +177,7 @@ def main() -> int:
         SystemExit: Raised by argparse for ``--help`` or invalid CLI arguments.
 
     Examples:
-        Run ``python verify_llm.py --model qwen2.5:0.5b`` to override the model.
+        Run ``python verify_llm.py --model qwen3.5:0.8b`` to override the model.
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
