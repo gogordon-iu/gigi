@@ -109,6 +109,12 @@ amixer -c 2 set PCM 100% >/dev/null 2>&1 || true
 amixer -c 2 set 'Output 1' 100% >/dev/null 2>&1 || true
 amixer -c 2 set 'Output 2' 100% >/dev/null 2>&1 || true
 
+# Configure USB microphone capture gain (e.g., USB PnP Sound Device defaults to 0%)
+for USB_MIC_CARD in $(arecord -l 2>/dev/null | awk '/^card [0-9]+:.*[Uu][Ss][Bb]/{gsub(":","",$2); print $2}' | sort -u); do
+  amixer -c "$USB_MIC_CARD" sset Mic 75% cap >/dev/null 2>&1 || amixer -c "$USB_MIC_CARD" sset Capture 75% cap >/dev/null 2>&1 || true
+  amixer -c "$USB_MIC_CARD" sset 'Auto Gain Control' on >/dev/null 2>&1 || true
+done
+
 DISPLAY_AUDIO_HW="hw:0,0"
 DISPLAY_AUDIO_CARD="0"
 if [ -f /sys/class/drm/card0-DP-1/status ] && [ "$(cat /sys/class/drm/card0-DP-1/status 2>/dev/null)" = "connected" ]; then
@@ -194,12 +200,7 @@ else
 fi
 
 mkdir -p /etc/bluetooth || true
-DESIRED_MAIN_CONF="$(printf '[General]\nName = %s\nJustWorksRepairing = always\n[Policy]\nAutoEnable=true\n' "$BT_NAME")"
-MAIN_CONF_CHANGED=0
-if [ ! -f /etc/bluetooth/main.conf ] || [ "$(cat /etc/bluetooth/main.conf 2>/dev/null)" != "$DESIRED_MAIN_CONF" ]; then
-  printf '%s\n' "$DESIRED_MAIN_CONF" > /etc/bluetooth/main.conf || true
-  MAIN_CONF_CHANGED=1
-fi
+printf '[General]\nName = %s\nJustWorksRepairing = always\n[Policy]\nAutoEnable=true\n' "$BT_NAME" > /etc/bluetooth/main.conf || true
 
 for BT_SETTINGS in /var/lib/bluetooth/*/settings; do
   [ -f "$BT_SETTINGS" ] || continue
@@ -252,12 +253,6 @@ if [ "$BT_WAS_SOFT_BLOCKED" -eq 1 ] ||
     --tosleep 200000 --baudrate 1500000 --patchram "$BT_FIRMWARE" /dev/ttyS9 > /dev/null 2>&1 < /dev/null &
   sleep 6
   systemctl restart bluetooth || true
-  rm -f /run/gigi_bt_jw_unreloaded || true
-  sleep 2
-elif [ "$MAIN_CONF_CHANGED" -eq 1 ]; then
-  echo "[*] Reloading bluetoothd for updated /etc/bluetooth/main.conf..."
-  systemctl restart bluetooth || true
-  rm -f /run/gigi_bt_jw_unreloaded || true
   sleep 2
 fi
 

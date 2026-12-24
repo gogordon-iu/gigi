@@ -7,7 +7,7 @@ so you can open it by double-clicking. It needs no server and no internet.
 | View | What you can do |
 |---|---|
 | **Code Map** | Zoomable map of every package, file, class and function in `src/gigi`. **Click** a box to dive in; **Esc** or right-click dives out; the **wheel** zooms; **drag** pans. Labels appear and disappear with the zoom level, so text is always readable. Selecting a file draws its `gigi` imports (blue) and importers (orange). ★ marks code used by the Story Game. |
-| **Story Game Flow** | The 7 phases as cards. Click a phase to get its sequence diagram, then click a step to see an explanation and the real source code (highlighted). Use **← / →** to step through all 74 calls. |
+| **Story Game Flow** | The 7 phases as cards. Click a phase to get its sequence diagram, then click a step to see an explanation and the real source code (highlighted). Use **← / →** to step through all 75 calls. |
 
 Both views share a side panel with the source code and cross-links, plus a search box (`/`).
 Deep links work too, for example `gigi_explorer.html#map=core/robot.py:Character.run_character`

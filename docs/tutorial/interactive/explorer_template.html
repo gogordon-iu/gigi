@@ -618,7 +618,7 @@ const lodTexts = [], lodKids = [];
 let mapSel = null, mapFocus = TREE, edgesG = null;
 
 const LEAF_SIZE = [300, 80], MODLEAF_SIZE = [380, 170];
-const HF = { pkg: [30, 0.034], module: [24, 0.04], class: [20, 0.035] };
+const HF = { pkg: [30, 0.034], module: [24, 0.04], class: [20, 0.035], func: [18, 0.035], method: [18, 0.035] };
 
 function layoutTree(n) {
   const kids = n.children || [];
@@ -635,7 +635,7 @@ function layoutTree(n) {
   const mean = order.reduce((s, c) => s + area(c), 0) / order.length;
   const gap = Math.max(14, 0.06 * Math.sqrt(mean));
   const pack = shelfBest(order, gap);
-  const [base, ratio] = HF[n.kind];
+  const [base, ratio] = HF[n.kind] || [18, 0.035];
   const hf = clamp(pack.w * ratio, base, base * (n.kind === 'pkg' ? 12 : 4));
   const pad = Math.max(12, gap);
   n.hf = hf; n.pad = pad; n.headerH = hf * 2.45;
@@ -691,11 +691,17 @@ function drawTree(n, parentG) {
       lod(svgText(g, fit(n.name, hf, w - 2 * pad, true, true), x + pad, y + hf * 1.25, hf, 't-w f-mono', { 'font-weight': 700 }), hf);
       const sub = `${n.loc} lines · ${nC} class${nC === 1 ? '' : 'es'} · ${nF} function${nF === 1 ? '' : 's'}` + (n.doc ? ' — ' + n.doc : '');
       lod(svgText(g, fit(sub, hf * 0.5, w - 2 * pad), x + pad, y + hf * 2.05, hf * 0.5, 't-w f-sans', { 'fill-opacity': .88 }), hf * 0.5);
-    } else { // class with methods
+    } else if (n.kind === 'class') { // class with methods
       el('rect', { x, y, width: w, height: n.h, rx, fill: c, 'fill-opacity': .09, stroke: c, 'stroke-opacity': .6, 'stroke-width': 1.5, class: 'hit' }, g);
       const title = 'class ' + n.name + (n.bases && n.bases.length ? '(' + n.bases.join(', ') + ')' : '');
       lod(svgText(g, fit(title, hf, w - 2 * pad, true, true), x + pad, y + hf * 1.25, hf, 't-fg f-mono', { 'font-weight': 700 }), hf);
       const sub = `${kids.length} method${kids.length === 1 ? '' : 's'} · lines ${n.line}–${n.end}` + (n.doc ? ' — ' + n.doc : '');
+      lod(svgText(g, fit(sub, hf * 0.5, w - 2 * pad), x + pad, y + hf * 2.05, hf * 0.5, 't-mu f-sans'), hf * 0.5);
+    } else { // function or method with nested definitions
+      el('rect', { x, y, width: w, height: n.h, rx, fill: c, 'fill-opacity': .06, stroke: c, 'stroke-opacity': .5, 'stroke-width': 1.5, class: 'hit' }, g);
+      const title = n.name + '()';
+      lod(svgText(g, fit(title, hf, w - 2 * pad, true, true), x + pad, y + hf * 1.25, hf, 't-fg f-mono', { 'font-weight': 700 }), hf);
+      const sub = `${kids.length} nested def${kids.length === 1 ? '' : 's'} · lines ${n.line}–${n.end}` + (n.doc ? ' — ' + n.doc : '');
       lod(svgText(g, fit(sub, hf * 0.5, w - 2 * pad), x + pad, y + hf * 2.05, hf * 0.5, 't-mu f-sans'), hf * 0.5);
     }
     const kg = el('g', { class: 'kids' }, g);
@@ -707,7 +713,7 @@ function drawTree(n, parentG) {
     const cw = w - 2 * pad, ch = n.h - n.headerH - 2 * pad;
     const fsBig = Math.min(cw * 0.86 / tw(bigTxt, 1, mono, true), ch * 0.36);
     const nCls = kids.filter(k => k.kind === 'class').length;
-    const summary = n.kind === 'pkg' ? `${countFiles(n)} files` : n.kind === 'module' ? `${nCls} class${nCls === 1 ? '' : 'es'} · ${kids.length - nCls} function${kids.length - nCls === 1 ? '' : 's'}` : `${kids.length} methods`;
+    const summary = n.kind === 'pkg' ? `${countFiles(n)} files` : n.kind === 'module' ? `${nCls} class${nCls === 1 ? '' : 'es'} · ${kids.length - nCls} function${kids.length - nCls === 1 ? '' : 's'}` : n.kind === 'class' ? `${kids.length} methods` : `${kids.length} nested`;
     const cy = y + n.headerH + pad + ch / 2;
     n.fsBig = fsBig;
     n.big = el('g', { style: 'display:none' }, g); n.bv = false;
@@ -777,7 +783,7 @@ function mapFitNode(n, animate = true) {
 function mapSelect(n, o = {}) {
   if (!n) return;
   if (mapSel && mapSel.g) mapSel.g.classList.remove('sel');
-  mapSel = n; n.g.classList.add('sel');
+  mapSel = n; if (n.g) n.g.classList.add('sel');
   const isLeaf = !(n.children && n.children.length);
   mapFocus = isLeaf ? (n.parent || TREE) : n;
   if (o.fly !== false) mapFitNode(n, o.animate !== false);

@@ -89,7 +89,7 @@ flow: "" {
     char -> move: "movement_thread('wave_hello').start()" {class: internal}
     move -> move: "BASIC_GESTURES (gesture_definitions.py) → smooth_sequence() → move_motors() → set_pwm() over I²C" {class: self}
     char -> speech: "play_audio_thread().start()  →  speaker (pygame.mixer)" {class: internal}
-    char -> face: "combine_seuqences()  ·  generate_face(start_time=audio start)  →  lip-synced face on screen" {class: internal}
+    char -> face: "combine_sequences()  ·  generate_face(start_time=audio start)  →  lip-synced face on screen" {class: internal}
   }
 
   # ---------------------------------------------------------------------------
@@ -116,7 +116,8 @@ flow: "" {
     char -> log: "log_conversation(user, text)" {class: internal}
     hear -> game: "gigi.hearing.texts" {class: ret}
     game -> game: "parse_confirmation(text)" {class: self}
-    game -> conv: "if not confirmed: gigi.conversation.get_response('Extract the toy name…', text)" {class: direct}
+    game -> char: "if not confirmed: ask for toy name · prop_resp = get_user_input(gigi, 8)" {class: facade}
+    game -> conv: "if prop_resp: gigi.conversation.get_response('Extract the toy name…', prop_resp)" {class: direct}
     conv -> llm: "_call_npu()  →  HTTP POST /chat" {class: hwio}
     llm -> conv: "\"dinosaur\"" {class: ret}
     conv -> game: "clean_response(raw)  →  prop" {class: ret}

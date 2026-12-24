@@ -81,6 +81,12 @@ gigi: "src/gigi/" {
         style.fill: "#0277bd"
         "InteractionLogger": ""
       }
+      "remote_access.py": {
+        class: f
+        style.fill: "#0277bd"
+        "BluetoothSSHManager": ""
+        "BluetoothShellManager": ""
+      }
     }
 
     # -------------------------------------------------------------- interaction
@@ -248,6 +254,7 @@ gigi: "src/gigi/" {
       "__init__.py": {class: init}
       "calibration.py": {class: f; style.fill: "#ef6c00"}
       "camera.py": {class: f; style.fill: "#ef6c00"}
+      "identity.py": {class: f; style.fill: "#ef6c00"}
       "motors.py": {
         class: f
         style.fill: "#ef6c00"
@@ -299,6 +306,31 @@ gigi: "src/gigi/" {
         grid-columns: 1
         "__init__.py": {class: init}
         "alive_mode.py": {class: f; style.fill: "#f9a825"}
+      }
+
+      dance: "dance/" {
+        class: sub
+        style.fill: "#fff59d"
+        grid-columns: 1
+        "__init__.py": {class: init}
+        "dance.py": {
+          class: f
+          style.fill: "#f9a825"
+          "DanceActivity": "BaseActivity"
+        }
+      }
+
+      werewolf_peer: "werewolf_peer/" {
+        class: sub
+        style.fill: "#fff59d"
+        grid-columns: 1
+        "__init__.py": {class: init}
+        "werewolf_peer.py": {
+          class: f
+          style.fill: "#f9a825"
+          "WerewolfPeerActivity": "BaseActivity"
+          "GigiLiveObservationSource": "_ObservationBase"
+        }
       }
 
       mastermind: "mastermind/" {

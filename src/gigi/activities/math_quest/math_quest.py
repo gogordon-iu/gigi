@@ -42,6 +42,8 @@ import sys
 import time
 import re
 import random
+import signal
+import traceback
 
 from gigi.core.robot import GigiRobot as Character
 from gigi.core.config import IS_ROBOT, ASSETS_DIR as BASE_ASSETS_DIR
@@ -105,32 +107,41 @@ def parse_spoken_number(text: str | None) -> int | None:
     if not text:
         return None
 
-    # Prefer explicit digits, retaining the existing first-match behavior.
+    # Prefer explicit digits; take the last match so spoken equations or
+    # self-corrections like "3 times 4 is 12" or "no wait 24" yield the answer.
     digits = re.findall(r'\d+', text)
     if digits:
-        return int(digits[0])
+        return int(digits[-1])
 
     text_lower = text.lower().strip()
     text_clean = re.sub(r'[^\w\s]', ' ', text_lower)
     words = text_clean.split()
 
-    all_number_words = set(
+    core_number_words = set(
         list(ONES.keys()) + list(TEENS.keys()) + list(TENS.keys())
-        + ["hundred", "and"]
+        + ["hundred"]
     )
+    all_number_words = core_number_words | {"and"}
 
-    # Skip leading conversational words, then stop at the first nonnumeric
-    # word after a run starts so unrelated later numbers are not added.
-    accumulated_words = []
+    # Collect all contiguous number-word runs (never starting on "and") and
+    # evaluate the last valid run so equations like "three times four is twelve"
+    # return 12 while standalone "and" returns None.
+    runs: list[list[str]] = []
+    current_run: list[str] = []
     for w in words:
-        if w in all_number_words:
-            accumulated_words.append(w)
+        if w in core_number_words or (w == "and" and current_run):
+            current_run.append(w)
         else:
-            if accumulated_words:
-                break
+            if current_run:
+                runs.append(current_run)
+                current_run = []
+    if current_run:
+        runs.append(current_run)
 
-    if not accumulated_words:
+    valid_runs = [r for r in runs if any(w in core_number_words for w in r)]
+    if not valid_runs:
         return None
+    accumulated_words = valid_runs[-1]
 
     i = 0
     val = 0
@@ -221,9 +232,20 @@ def parse_play_again(text: str | None) -> bool:
     if not text:
         return False
     text_lower = text.lower().strip()
-    yes_words = ["yes", "yeah", "yep", "sure", "play", "again", "okay", "ok", "y"]
+    no_words = {"no", "nope", "nah", "not", "don", "dont", "stop", "quit", "done", "exit"}
+    yes_words = {"yes", "yeah", "yep", "sure", "play", "again", "okay", "ok", "y"}
     words = re.findall(r'\b\w+\b', text_lower)
+    if any(word in no_words for word in words):
+        return False
     return any(word in yes_words for word in words)
+
+
+def _is_quit_command(text: str | None) -> bool:
+    """Return True when the learner explicitly asks to quit or stop."""
+    if not text:
+        return False
+    words = set(re.findall(r'\b\w+\b', text.lower().strip()))
+    return bool(words & {"quit", "exit", "stop"})
 
 
 # --- Question generation and tutoring hints ---
@@ -382,6 +404,16 @@ def play_math_quest(gigi_instance: Character | None = None) -> None:
     else:
         gigi = Character(character_name="fuzzy", wakeup=True, activity="MathQuest")
 
+    prev_sigterm = None
+    if hasattr(signal, "SIGTERM"):
+        def _handle_sigterm(signum, _frame):
+            print(f"[Math Quest] Received signal {signum}. Exiting cleanly...")
+            raise SystemExit(0)
+        try:
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+        except ValueError:
+            prev_sigterm = None
+
     try:
         # BUG-261009-04: an absent or disabled face must never trigger rendering
         # or GUI waits. Check the injected/configured robot, not the platform:
@@ -425,6 +457,9 @@ def play_math_quest(gigi_instance: Character | None = None) -> None:
                 gigi.lookat_something(what="face", timeout=1.5)
 
             level_resp = get_user_input(gigi, timeout=8)
+            if _is_quit_command(level_resp):
+                print("[Math Quest] Quit requested at difficulty prompt.")
+                break
             difficulty = parse_difficulty(level_resp)
             print(f"[Math Quest] Selected difficulty: {difficulty}")
 
@@ -434,6 +469,7 @@ def play_math_quest(gigi_instance: Character | None = None) -> None:
 
             questions = generate_questions(difficulty, count=5)
             keys_collected = 0
+            quit_requested = False
 
             for idx, (f1, f2) in enumerate(questions):
                 correct_ans = f1 * f2
@@ -456,6 +492,10 @@ def play_math_quest(gigi_instance: Character | None = None) -> None:
                         gigi.lookat_something(what="face", timeout=1.5)
 
                     response = get_user_input(gigi, timeout=10)
+                    if _is_quit_command(response):
+                        print("[Math Quest] Quit requested during question.")
+                        quit_requested = True
+                        break
                     parsed_val = parse_spoken_number(response)
                     print(f"[Math Quest] Attempt {attempts}: Spoken '{response}' -> parsed '{parsed_val}'")
 
@@ -481,8 +521,12 @@ def play_math_quest(gigi_instance: Character | None = None) -> None:
                     else:
                         if attempts < max_attempts:
                             hint = get_counting_hint(f1, f2)
+                            if hint:
+                                hint_text = f"That was a super try! You are thinking so hard. Let's count by {f1}s: {hint}. What comes next? What is {f1} times {f2}?"
+                            else:
+                                hint_text = f"That was a super try! Remember, any number times 1 is just that number itself! What is {f1} times {f2}?"
                             gigi.run_character(
-                                viseme_data={'text': f"That was a super try! You are thinking so hard. Let's count by {f1}s: {hint}. What comes next? What is {f1} times {f2}?", 'file': None},
+                                viseme_data={'text': hint_text, 'file': None},
                                 movement_data='open_arms'
                             )
                         else:
@@ -498,6 +542,12 @@ def play_math_quest(gigi_instance: Character | None = None) -> None:
                                 gigi.face.display_image_file(KEY_EARNED)
                                 gigi._cv_wait(2.5)
                                 gigi.face.display_image_file(None)
+
+                if quit_requested:
+                    break
+
+            if quit_requested:
+                break
 
             print(f"[Math Quest] Quest complete. Keys collected: {keys_collected}")
 
@@ -533,7 +583,13 @@ def play_math_quest(gigi_instance: Character | None = None) -> None:
 
     except Exception as e:
         print(f"[Math Quest] Error: {e}")
+        traceback.print_exc()
     finally:
+        if prev_sigterm is not None and hasattr(signal, "SIGTERM"):
+            try:
+                signal.signal(signal.SIGTERM, prev_sigterm)
+            except ValueError:
+                pass
         # Each nested finally preserves the next cleanup attempt if a preceding
         # subsystem fails to stop. Hardware release must not depend on vision
         # or character shutdown succeeding.

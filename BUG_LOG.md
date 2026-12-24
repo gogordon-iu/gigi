@@ -344,6 +344,6 @@ This file tracks all bugs encountered and resolved within this project. Each ent
 - **Bug**: BT auto-patch only fired on ready (skipping fallback connects), lacked sudo/os.sync, matched commented directives, and hid failures.
 - **Solution**: Triggered patch on any first daemon response via sudo+base64 Python with regex directive parsing, os.sync(), timeout, and Console logging.
 
-### [BUG-261201-02] 2026-12-01 | gigi-mobile-app/App.tsx, Setup/start_bluetooth_hub.sh, tools/bt_ssh.py | scope=ui
-- **Bug**: Web App BT auto-patch failed when bt_ssh was disabled, left bluetoothd unreloaded until reboot, and bt_ssh.py failed with WinError 1238.
-- **Solution**: Auto-enabled temporary bt_ssh before bt_shell patch, added bluetoothd reload banner + hub reload-on-change, pagehide cleanup, and WinError 1238 fallback.
+### [BUG-261201-01] 2026-12-01 | `src/gigi/core/robot.py` & `src/gigi/activities/math_quest/math_quest.py` | scope=runtime
+- **Bug**: `GigiRobot.lookat_something()` crashed with `NameError: name 'math' is not defined` on `math.isnan(remaining_timeout)` during Math Quest, and `math_quest.py` had edge-case bugs with `f2 == 1` counting hints, standalone `"and"` parsing as `0`, equation/correction answers, negated replay responses, and missing `SIGTERM` cleanup.
+- **Solution**: Added missing `import math` to `src/gigi/core/robot.py`, hardened `parse_spoken_number`, `parse_play_again`, `f2 <= 1` hints, quit commands, traceback logging, and `SIGTERM` motor-release cleanup in `math_quest.py`, verified with `pytest` and `gpt-6-luna` adversarial audit (`PASS`).

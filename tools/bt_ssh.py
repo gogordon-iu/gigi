@@ -208,20 +208,9 @@ def windows_devices() -> list[Device]:
     handle = first(ctypes.byref(params), ctypes.byref(info))
     if not handle:
         error = ctypes.get_last_error()
-        if error == 1238 and params.issue_inquiry:
-            # Intel/Windows Bluetooth adapters return ERROR_CONNECTION_COUNT_LIMIT (1238)
-            # when issuing a live inquiry while an active ACL connection is open;
-            # fall back to enumerating cached/paired/connected devices without inquiry.
-            params.issue_inquiry = False
-            info = DeviceInfo()
-            info.dwSize = ctypes.sizeof(DeviceInfo)
-            handle = first(ctypes.byref(params), ctypes.byref(info))
-            if not handle:
-                error = ctypes.get_last_error()
-        if not handle:
-            if error in (0, 259, 1168):
-                return []
-            raise UtilityError(f"BluetoothFindFirstDevice failed (Windows error {error}).")
+        if error in (0, 259, 1168):
+            return []
+        raise UtilityError(f"BluetoothFindFirstDevice failed (Windows error {error}).")
 
     devices: list[Device] = []
     try:

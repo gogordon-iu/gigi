@@ -121,6 +121,36 @@ def resolve_import(mod: str, names: list[str], modmap: dict[str, str]) -> set[st
     return found
 
 
+def collect_defs(
+    stmts: list[ast.stmt], parent_qual: str = "", in_class: bool = False
+) -> list[dict]:
+    """Recursively collect classes, methods, and nested functions."""
+    items: list[dict] = []
+    for node in stmts:
+        if isinstance(node, ast.ClassDef):
+            qual = f"{parent_qual}.{node.name}" if parent_qual else node.name
+            end = getattr(node, "end_lineno", node.lineno)
+            items.append({
+                "name": node.name,
+                "qual": qual,
+                "kind": "class",
+                "line": node.lineno,
+                "end": end,
+                "loc": end - node.lineno + 1,
+                "bases": [ast.unparse(b) for b in node.bases],
+                "doc": short_doc(ast.get_docstring(node)),
+                "children": collect_defs(node.body, qual, in_class=True),
+            })
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            kind = "method" if in_class else "func"
+            fnode = func_node(node, kind, parent_qual)
+            nested = collect_defs(node.body, fnode["qual"], in_class=False)
+            if nested:
+                fnode["children"] = nested
+            items.append(fnode)
+    return items
+
+
 def parse_module(path: Path, modmap: dict[str, str]) -> dict:
     rel = path.relative_to(SRC)
     text = path.read_text(encoding="utf-8", errors="replace")
@@ -129,28 +159,7 @@ def parse_module(path: Path, modmap: dict[str, str]) -> dict:
     me = module_name(rel)
     pkg = me if rel.name == "__init__.py" else me.rsplit(".", 1)[0]
 
-    children = []
-    for node in tree.body:
-        if isinstance(node, ast.ClassDef):
-            end = getattr(node, "end_lineno", node.lineno)
-            methods = [
-                func_node(m, "method", node.name)
-                for m in node.body
-                if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
-            ]
-            children.append({
-                "name": node.name,
-                "qual": node.name,
-                "kind": "class",
-                "line": node.lineno,
-                "end": end,
-                "loc": end - node.lineno + 1,
-                "bases": [ast.unparse(b) for b in node.bases],
-                "doc": short_doc(ast.get_docstring(node)),
-                "children": methods,
-            })
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            children.append(func_node(node, "func"))
+    children = collect_defs(tree.body)
 
     imports: set[str] = set()
     for node in ast.walk(tree):
@@ -236,12 +245,16 @@ def build_tree() -> tuple[dict, dict[str, dict]]:
 def build_index(modules: dict[str, dict]) -> dict[str, dict]:
     """'core/robot.py:Character.run_character' -> {path, line, end}."""
     index = {}
+
+    def walk(path: str, nodes: list[dict]) -> None:
+        for c in nodes:
+            index[f"{path}:{c['qual']}"] = {"path": path, "line": c["line"], "end": c["end"]}
+            if c.get("children"):
+                walk(path, c["children"])
+
     for path, m in modules.items():
         index[path] = {"path": path, "line": 1, "end": m["loc"]}
-        for c in m["children"]:
-            index[f"{path}:{c['qual']}"] = {"path": path, "line": c["line"], "end": c["end"]}
-            for meth in c.get("children", []):
-                index[f"{path}:{meth['qual']}"] = {"path": path, "line": meth["line"], "end": meth["end"]}
+        walk(path, m["children"])
     return index
 
 
@@ -284,8 +297,21 @@ def main() -> int:
     html = TEMPLATE.read_text(encoding="utf-8-sig").replace("/*__DATA__*/null", payload)
     OUT.write_text(html, encoding="utf-8")
 
-    n_cls = sum(1 for m in modules.values() for c in m["children"] if c["kind"] == "class")
-    n_fn = sum(1 + len(c.get("children", [])) - (c["kind"] == "class") for m in modules.values() for c in m["children"])
+    def count_nodes(nodes: list[dict]) -> tuple[int, int]:
+        cls_cnt, fn_cnt = 0, 0
+        for c in nodes:
+            if c["kind"] == "class":
+                cls_cnt += 1
+            else:
+                fn_cnt += 1
+            if c.get("children"):
+                sc, sf = count_nodes(c["children"])
+                cls_cnt += sc
+                fn_cnt += sf
+        return cls_cnt, fn_cnt
+
+    n_cls = sum(count_nodes(m["children"])[0] for m in modules.values())
+    n_fn = sum(count_nodes(m["children"])[1] for m in modules.values())
     print(f"Wrote {OUT.relative_to(REPO)}  ({len(modules)} files, {n_cls} classes, {n_fn} functions/methods, "
           f"{OUT.stat().st_size / 1024:.0f} KB)")
     if missing:

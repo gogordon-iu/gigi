@@ -769,11 +769,6 @@ def discover_windows_gigi_devices(
     info = DeviceInfo()
     info.dwSize = ctypes.sizeof(DeviceInfo)
     handle = first(ctypes.byref(params), ctypes.byref(info))
-    if not handle and params.issue_inquiry and ctypes.get_last_error() == 1238:
-        params.issue_inquiry = False
-        info = DeviceInfo()
-        info.dwSize = ctypes.sizeof(DeviceInfo)
-        handle = first(ctypes.byref(params), ctypes.byref(info))
     if not handle:
         return []
 
